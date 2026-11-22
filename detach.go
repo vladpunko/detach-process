@@ -237,18 +237,27 @@ func openStdinFile(path string) (*os.File, error) {
 		return nil, err
 	}
 
-	info, err = file.Stat()
+	err = validateOpenedStdin(file)
+	if err != nil {
+		return nil, err
+	}
+
+	return file, nil
+}
+
+func validateOpenedStdin(file *os.File) error {
+	info, err := file.Stat()
 	if err != nil {
 		file.Close()
-		return nil, err
+		return err
 	}
 
 	if !info.Mode().IsRegular() && !isDevNull(info) {
 		file.Close()
-		return nil, fmt.Errorf("unsupported file type: %s", info.Mode().Type())
+		return fmt.Errorf("unsupported file type: %s", info.Mode().Type())
 	}
 
-	return file, nil
+	return nil
 }
 
 func isDevNull(info os.FileInfo) bool {
@@ -268,13 +277,7 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 			return nil, err
 		}
 
-		absPath, err := filepath.Abs(file.Name())
-		if err != nil {
-			file.Close()
-			return nil, err
-		}
-
-		return &output{file: file, path: absPath}, nil
+		return &output{file: file, path: file.Name()}, nil
 	}
 
 	absPath, err := filepath.Abs(path)
@@ -299,19 +302,28 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 	}
 
 	// Recheck in case the path changed after the earlier check.
-	info, err = file.Stat()
+	err = validateOpenedOutput(file)
+	if err != nil {
+		return nil, err
+	}
+
+	return &output{file: file, path: absPath}, nil
+}
+
+func validateOpenedOutput(file *os.File) error {
+	info, err := file.Stat()
 	if err != nil {
 		file.Close()
-		return nil, err
+		return err
 	}
 
 	// Only regular files can be used for command output.
 	if !info.Mode().IsRegular() {
 		file.Close()
-		return nil, fmt.Errorf("unsupported output file type: %s", info.Mode().Type())
+		return fmt.Errorf("unsupported output file type: %s", info.Mode().Type())
 	}
 
-	return &output{file: file, path: absPath}, nil
+	return nil
 }
 
 // Checks and prepares output files before starting the command.
