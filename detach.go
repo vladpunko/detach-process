@@ -6,224 +6,404 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
+
+const version = "dev"
+
+type arguments struct {
+	command []string
+	paths   paths
+}
 
 type paths struct {
 	stdinPath  string
 	stdoutPath string
 	stderrPath string
-	pidPath    string
+}
+
+// Holds an open output file and its path for the launch report.
+type output struct {
+	file *os.File
+	path string
 }
 
 // The main function starts the detach command.
 func main() {
-	err := run(os.Args[1:])
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return
+	// Print the version when no arguments are given.
+	if len(os.Args) == 1 {
+		err := writeStdout(version)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
 
-		fmt.Fprintln(os.Stderr, err)
+		return
+	}
 
+	args, err := parseArguments(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	// Start the requested command.
+	err = run(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// Parses the arguments and starts the requested command.
-func run(args []string) error {
-	options := paths{stdinPath: os.DevNull}
+// Writes to stdout without letting a broken pipe terminate the process.
+func writeStdout(text string) error {
+	wasSignalIgnored := signal.Ignored(syscall.SIGPIPE)
+	signal.Ignore(syscall.SIGPIPE)
+
+	_, err := fmt.Fprintln(os.Stdout, text)
+
+	// Restore the default handling only if it was not already ignored.
+	if !wasSignalIgnored {
+		signal.Reset(syscall.SIGPIPE)
+	}
+
+	return err
+}
+
+// Parses command-line arguments and returns the paths and command to run.
+func parseArguments(args []string) (arguments, error) {
+	streamPaths := paths{stdinPath: os.DevNull}
 
 	flags := flag.NewFlagSet("detach", flag.ContinueOnError)
-	flags.StringVar(&options.stdinPath, "stdin", os.DevNull, "use FILE as stdin")
-	flags.StringVar(&options.stdoutPath, "stdout", "", "use FILE as stdout")
-	flags.StringVar(&options.stderrPath, "stderr", "", "use FILE as stderr")
-	flags.StringVar(&options.pidPath, "pid", "", "write process ID to FILE")
+	flags.SetOutput(os.Stderr)
+	flags.StringVar(&streamPaths.stdinPath, "stdin", os.DevNull, "use FILE as stdin")
+	flags.StringVar(&streamPaths.stdoutPath, "stdout", "", "use FILE as stdout")
+	flags.StringVar(&streamPaths.stderrPath, "stderr", "", "use FILE as stderr")
+
+	// Include the command syntax in the help output.
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage: detach [options] [--] command [arguments...]")
+
+		flags.PrintDefaults()
+	}
 
 	// Start parsing the command-line arguments.
 	err := flags.Parse(args)
 	if err != nil {
+		return arguments{}, err
+	}
+
+	command := flags.Args()
+	if len(command) == 0 {
+		// Return the usage text as the missing-command error.
+		var usage bytes.Buffer
+		flags.SetOutput(&usage)
+		flags.Usage()
+
+		return arguments{}, errors.New(strings.TrimSuffix(usage.String(), "\n"))
+	}
+
+	if streamPaths.stdinPath == "" {
+		return arguments{}, errors.New("--stdin must not be empty")
+	}
+
+	return arguments{paths: streamPaths, command: command}, nil
+}
+
+// Starts the requested command in a new session and reports its process details.
+func run(args arguments) (runErr error) {
+	// Resolve the executable before preparing the command's streams.
+	executablePath, err := resolveExecutable(args.command[0])
+	if err != nil {
 		return err
 	}
 
-	arguments := flags.Args()
-	if len(arguments) == 0 {
-		return errors.New("Usage: detach [OPTIONS] [--] COMMAND [ARGS...]")
-	}
-
-	if options.stdinPath == "" {
-		return errors.New("--stdin must not be empty")
-	}
-
 	// Open the selected file as standard input for the program.
-	stdinFile, err := os.Open(options.stdinPath)
+	stdinPath, err := filepath.Abs(args.paths.stdinPath)
+	if err != nil {
+		return fmt.Errorf("stdin: %w", err)
+	}
+
+	stdinFile, err := openStdinFile(stdinPath)
 	if err != nil {
 		return fmt.Errorf("stdin: %w", err)
 	}
 	defer stdinFile.Close()
 
+	var stdout, stderr *output
+	// Close opened outputs on every return, including setup failures.
+	defer func() {
+		if stdout != nil {
+			runErr = errors.Join(runErr, closeOutputs(stdout, stderr))
+		}
+	}()
+
 	// Store the program's standard output in this file.
-	stdoutFile, stdoutPath, err := openOutput(options.stdoutPath, "stdout-")
+	stdout, err = openOutput(args.paths.stdoutPath, "stdout.*.log")
 	if err != nil {
 		return fmt.Errorf("stdout: %w", err)
 	}
-	defer stdoutFile.Close()
 
 	// Set up the file for the program's standard error stream.
-	stderrFile, stderrPath, err := openOutput(options.stderrPath, "stderr-")
+	stderr, err = openOutput(args.paths.stderrPath, "stderr.*.log")
 	if err != nil {
 		return fmt.Errorf("stderr: %w", err)
 	}
-	defer stderrFile.Close()
 
-	// Preserve the process identifier file until alias checks pass.
-	var pidFile *os.File
-	if options.pidPath != "" {
-		pidFile, err = os.OpenFile(options.pidPath, os.O_CREATE|os.O_WRONLY, 0600)
-		if err != nil {
-			return fmt.Errorf("pid: %w", err)
-		}
-		defer pidFile.Close()
+	err = prepareOutputs(executablePath, stdinFile, stdout, stderr)
+	if err != nil {
+		return err
 	}
 
-	// Collect file stats to detect paths that refer to the same file.
-	stdinStats, err := stdinFile.Stat()
+	// Detach.
+	process, err := startDetachedProcess(
+		executablePath,
+		args.command,
+		stdinFile,
+		stdout.file,
+		stderr.file,
+	)
+	if err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+
+	pid := process.Pid
+
+	// Release the process handle without waiting for the command to finish.
+	detachErr := process.Release()
+
+	report := fmt.Sprintf(
+		"pid=%d\nstdout=%q\nstderr=%q",
+		pid,
+		stdout.path,
+		stderr.path,
+	)
+	// Keep the started process running if writing the report fails.
+	reportErr := writeStdout(report)
+	if reportErr != nil {
+		return fmt.Errorf(
+			"process %d was started, but result output failed: %w",
+			pid,
+			errors.Join(reportErr, detachErr),
+		)
+	}
+
+	return detachErr
+}
+
+// Finds the command and returns its absolute path.
+func resolveExecutable(command string) (string, error) {
+	path, err := exec.LookPath(command)
+	if err != nil {
+		return "", fmt.Errorf("command: %w", err)
+	}
+
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("command: %w", err)
+	}
+
+	return path, nil
+}
+
+// Opens path for reading as the command's standard input.
+func openStdinFile(path string) (*os.File, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if !info.Mode().IsRegular() && !isDevNull(info) {
+		return nil, fmt.Errorf("unsupported file type: %s", info.Mode().Type())
+	}
+
+	// Open stdin read-only and avoid blocking on a named pipe.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	info, err = file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+
+	if !info.Mode().IsRegular() && !isDevNull(info) {
+		file.Close()
+		return nil, fmt.Errorf("unsupported file type: %s", info.Mode().Type())
+	}
+
+	return file, nil
+}
+
+func isDevNull(info os.FileInfo) bool {
+	devNullInfo, err := os.Stat(os.DevNull)
+	if err != nil {
+		return false
+	}
+
+	return os.SameFile(info, devNullInfo)
+}
+
+// Opens the requested output file or creates a temporary log when no path is given.
+func openOutput(path string, tempNamePattern string) (*output, error) {
+	if path == "" {
+		file, err := os.CreateTemp("/tmp", tempNamePattern)
+		if err != nil {
+			return nil, err
+		}
+
+		absPath, err := filepath.Abs(file.Name())
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
+
+		return &output{file: file, path: absPath}, nil
+	}
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+
+	info, err := os.Stat(absPath)
+	if err != nil {
+		// A missing output file will be created below.
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("unsupported output file type: %s", info.Mode().Type())
+	}
+
+	// Open for writing without truncating, and avoid blocking on unsupported file types.
+	file, err := os.OpenFile(absPath, os.O_CREATE|os.O_WRONLY|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+
+	// Recheck in case the path changed after the earlier check.
+	info, err = file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+
+	// Only regular files can be used for command output.
+	if !info.Mode().IsRegular() {
+		file.Close()
+		return nil, fmt.Errorf("unsupported output file type: %s", info.Mode().Type())
+	}
+
+	return &output{file: file, path: absPath}, nil
+}
+
+// Checks and prepares output files before starting the command.
+func prepareOutputs(
+	executablePath string,
+	stdinFile *os.File,
+	stdout, stderr *output,
+) error {
+	executableInfo, err := os.Stat(executablePath)
+	if err != nil {
+		return fmt.Errorf("command: %w", err)
+	}
+
+	stdinInfo, err := stdinFile.Stat()
 	if err != nil {
 		return fmt.Errorf("stdin: %w", err)
 	}
-	stdoutStats, err := stdoutFile.Stat()
+
+	stdoutInfo, err := stdout.file.Stat()
 	if err != nil {
 		return fmt.Errorf("stdout: %w", err)
 	}
-	stderrStats, err := stderrFile.Stat()
+
+	stderrInfo, err := stderr.file.Stat()
 	if err != nil {
 		return fmt.Errorf("stderr: %w", err)
 	}
 
-	// Prevent output files from truncating regular standard input files.
-	if stdinStats.Mode().IsRegular() {
-		sameAsStdout := os.SameFile(stdinStats, stdoutStats)
-		sameAsStderr := os.SameFile(stdinStats, stderrStats)
-		if sameAsStdout || sameAsStderr {
-			return errors.New("stdin must differ from stdout and stderr")
-		}
+	// Check file aliases before truncating the output files.
+	sharedOutputs, err := checkOutputFiles(
+		executableInfo,
+		stdinInfo,
+		stdoutInfo,
+		stderrInfo,
+	)
+	if err != nil {
+		return err
 	}
 
-	if pidFile != nil {
-		// Prevent the process identifier file from overwriting standard stream files.
-		pidStats, err := pidFile.Stat()
-		if err != nil {
-			return fmt.Errorf("pid: %w", err)
-		}
-
-		sameAsStdin := os.SameFile(pidStats, stdinStats)
-		sameAsStdout := os.SameFile(pidStats, stdoutStats)
-		sameAsStderr := os.SameFile(pidStats, stderrStats)
-		if sameAsStdin || sameAsStdout || sameAsStderr {
-			return errors.New("pid file must differ from stdin, stdout, and stderr")
-		}
-	}
-
-	// Clear regular standard output files before starting the command.
-	err = truncateAndRewind(stdoutFile)
+	err = truncateAndRewind(stdout.file)
 	if err != nil {
 		return fmt.Errorf("stdout: %w", err)
 	}
 
-	// Share a file offset when standard output and standard error share a file.
-	sharedOutputs := os.SameFile(stdoutStats, stderrStats)
 	if sharedOutputs {
-		stderrFile = stdoutFile
+		err = stderr.file.Close()
+		if err != nil {
+			return fmt.Errorf("stderr: %w", err)
+		}
+		stderr.file = stdout.file
 	} else {
-		err = truncateAndRewind(stderrFile)
+		err = truncateAndRewind(stderr.file)
 		if err != nil {
 			return fmt.Errorf("stderr: %w", err)
 		}
 	}
 
-	// Set up the command to run with its arguments.
-	command := exec.Command(arguments[0], arguments[1:]...)
-	command.Stdin = stdinFile
-	command.Stdout = stdoutFile
-	command.Stderr = stderrFile
-	command.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true, // Isolate the command from the caller's session.
-	}
-
-	// Prevent terminal hangups from terminating the command.
-	sighupWasIgnored := signal.Ignored(syscall.SIGHUP)
-	signal.Ignore(syscall.SIGHUP)
-	if !sighupWasIgnored {
-		defer signal.Reset(syscall.SIGHUP)
-	}
-
-	err = command.Start()
-	if err != nil {
-		return err
-	}
-
-	// The command may start before its process identifier is recorded.
-	if pidFile != nil {
-		// Skip later file operations after the first failure.
-		err = truncateAndRewind(pidFile)
-		if err == nil {
-			_, err = fmt.Fprintln(pidFile, command.Process.Pid)
-		}
-		if err == nil {
-			err = pidFile.Close()
-		}
-
-		if err != nil {
-			// Try to stop untracked processes and preserve the original error.
-			syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-			command.Process.Kill()
-			// Reap the child so it does not remain a zombie.
-			command.Wait()
-			return fmt.Errorf("pid: %w (command may have started)", err)
-		}
-	}
-
-	// Let the command keep running after detach exits.
-	_, err = fmt.Printf(
-		"PID: %d\nstdout: %q\nstderr: %q\n",
-		command.Process.Pid,
-		stdoutPath,
-		stderrPath,
-	)
-	return err
+	return nil
 }
 
-// Open the requested output file or create a temporary one.
-func openOutput(path, prefix string) (*os.File, string, error) {
-	if path == "" {
-		file, err := os.CreateTemp("", prefix)
-		if err != nil {
-			return nil, "", err
-		}
-		return file, file.Name(), nil
+// Rejects outputs that match stdin or the executable and detects shared outputs.
+func checkOutputFiles(
+	executableInfo, stdinInfo, stdoutInfo, stderrInfo os.FileInfo,
+) (bool, error) {
+	var sameAsStdout, sameAsStderr bool
+
+	// Prevent output files from truncating regular standard input files.
+	sameAsStdout = os.SameFile(stdinInfo, stdoutInfo)
+	sameAsStderr = os.SameFile(stdinInfo, stderrInfo)
+	if sameAsStdout || sameAsStderr {
+		return false, errors.New("stdin must differ from stdout and stderr")
 	}
 
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0600)
-	return file, path, err
+	// Prevent output truncation from overwriting the executable.
+	sameAsStdout = os.SameFile(executableInfo, stdoutInfo)
+	sameAsStderr = os.SameFile(executableInfo, stderrInfo)
+	if sameAsStdout || sameAsStderr {
+		return false, errors.New("stdout and stderr must differ from executable")
+	}
+
+	return os.SameFile(stdoutInfo, stderrInfo), nil
 }
 
-// Truncate regular files and rewind them.
-// Leave devices and pipes unchanged.
+// Truncates a regular file and rewinds it.
 func truncateAndRewind(file *os.File) error {
-	fileStats, err := file.Stat()
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
 
-	if !fileStats.Mode().IsRegular() {
-		return nil
+	if !info.Mode().IsRegular() {
+		return fs.ErrInvalid
 	}
 
 	err = file.Truncate(0)
@@ -233,4 +413,45 @@ func truncateAndRewind(file *os.File) error {
 
 	_, err = file.Seek(0, io.SeekStart)
 	return err
+}
+
+// Starts the command in a new session while ignoring hangup signals.
+func startDetachedProcess(
+	executablePath string,
+	command []string,
+	stdinFile, stdoutFile, stderrFile *os.File,
+) (*os.Process, error) {
+	// Remember the original handling so an existing ignore setting is preserved.
+	wasSignalIgnored := signal.Ignored(syscall.SIGHUP)
+	signal.Ignore(syscall.SIGHUP)
+
+	// Start the child while hangup signals are ignored.
+	process, err := os.StartProcess(executablePath, command, &os.ProcAttr{
+		Dir: "",
+		Env: nil, // inherit the parent process's environment
+		Files: []*os.File{
+			stdinFile,  // FD 0
+			stdoutFile, // FD 1
+			stderrFile, // FD 2
+		},
+		Sys: &syscall.SysProcAttr{
+			Setsid: true, // start a new session
+		},
+	})
+
+	// Restore the original handling only if this function changed it.
+	if !wasSignalIgnored {
+		signal.Reset(syscall.SIGHUP)
+	}
+
+	return process, err
+}
+
+func closeOutputs(stdout *output, stderr *output) error {
+	// Close stdout once when stderr is absent or shares the same file.
+	if stderr == nil || stderr.file == stdout.file {
+		return stdout.file.Close()
+	}
+
+	return errors.Join(stdout.file.Close(), stderr.file.Close())
 }
