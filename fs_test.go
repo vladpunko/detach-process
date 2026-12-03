@@ -94,6 +94,49 @@ func TestCloseOutputsClosesSeparateFiles(t *testing.T) {
 	requireClosedFile(t, stderr.file)
 }
 
+// Checks that a regular output file is accepted and remains open.
+func TestValidateOpenedOutputAcceptsRegularFile(t *testing.T) {
+	file := newTestOutput(t).file
+
+	err := validateOpenedOutput(file)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	_, err = file.Stat()
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+}
+
+// Checks that a directory returns an error and closes the file.
+func TestValidateOpenedOutputReturnsErrorForDirectory(t *testing.T) {
+	directory, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+
+	err = validateOpenedOutput(directory)
+	if err == nil {
+		t.Fatal("got error:\n<nil>\nwant:\nunsupported output file type")
+	}
+	requireClosedFile(t, directory)
+}
+
+// Checks that validation returns an error for a closed file.
+func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
+	file := newTestOutput(t).file
+	err := file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = validateOpenedOutput(file)
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
+	}
+}
+
 // Checks that truncating a directory returns an error.
 func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
 	directory, err := os.Open(t.TempDir())
@@ -122,7 +165,7 @@ func TestTruncateAndRewindReturnsErrorForClosedFile(t *testing.T) {
 	}
 }
 
-// Checks that a failed truncation leaves the file contents intact.
+// Checks that a truncate error leaves the file contents intact.
 func TestTruncateAndRewindReturnsErrorForReadOnlyFile(t *testing.T) {
 	output := newTestOutput(t)
 	wantContent := "preserve"
