@@ -8,7 +8,11 @@ package main
 import (
 	"errors"
 	"io"
+	"net"
 	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -32,8 +36,8 @@ func TestCloseOutputsReturnsErrorForClosedStdout(t *testing.T) {
 	}
 
 	err = closeOutputs(stdout, nil)
-	if err == nil {
-		t.Fatalf("got error:\n<nil>\nwant:\nclose error")
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
 	}
 }
 
@@ -59,8 +63,8 @@ func TestCloseOutputsReturnsErrorAndClosesStderrWhenStdoutCloseFails(t *testing.
 	}
 
 	err = closeOutputs(stdout, stderr)
-	if err == nil {
-		t.Fatalf("got error:\n<nil>\nwant:\nclose error")
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
 	}
 	requireClosedFile(t, stderr.file)
 }
@@ -75,8 +79,8 @@ func TestCloseOutputsReturnsErrorAndClosesStdoutWhenStderrCloseFails(t *testing.
 	}
 
 	err = closeOutputs(stdout, stderr)
-	if err == nil {
-		t.Fatalf("got error:\n<nil>\nwant:\nclose error")
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
 	}
 	requireClosedFile(t, stdout.file)
 }
@@ -114,9 +118,7 @@ func TestValidateOpenedOutputReturnsErrorForDirectory(t *testing.T) {
 	defer directory.Close()
 
 	err = validateOpenedOutput(directory)
-	if err == nil {
-		t.Fatal("got error:\n<nil>\nwant:\nunsupported output file type")
-	}
+	requireErrorMessageContains(t, err, "unsupported output file type")
 	requireClosedFile(t, directory)
 }
 
@@ -131,6 +133,137 @@ func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
 	err = validateOpenedOutput(file)
 	if !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
+	}
+}
+
+// Checks that a regular input path opens the file read-only.
+func TestOpenStdinFileOpensRegularFileReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input")
+	err := os.WriteFile(path, nil, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stdinFile, err := openStdinFile(path)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	defer stdinFile.Close()
+
+	_, err = stdinFile.Write([]byte("unexpected"))
+	if !errors.Is(err, syscall.EBADF) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, syscall.EBADF)
+	}
+}
+
+// Checks that the null device can be opened as stdin.
+func TestOpenStdinFileAcceptsNullDevice(t *testing.T) {
+	stdinFile, err := openStdinFile(os.DevNull)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	defer stdinFile.Close()
+
+	requireOpenFile(t, stdinFile)
+}
+
+// Checks that a symlink to the null device can be opened as stdin.
+func TestOpenStdinFileAcceptsSymlinkToNullDevice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "null")
+	err := os.Symlink(os.DevNull, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stdinFile, err := openStdinFile(path)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	defer stdinFile.Close()
+
+	requireOpenFile(t, stdinFile)
+}
+
+// Checks that a directory is rejected as an input file.
+func TestOpenStdinFileRejectsDirectory(t *testing.T) {
+	directory := t.TempDir()
+
+	_, err := openStdinFile(directory)
+	requireErrorMessageContains(t, err, "unsupported file type")
+}
+
+// Checks that a named pipe is rejected as an input file.
+func TestOpenStdinFileRejectsNamedPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	err := syscall.Mkfifo(path, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = openStdinFile(path)
+	requireErrorMessageContains(t, err, "unsupported file type")
+}
+
+// Checks that a socket is rejected as an input file.
+func TestOpenStdinFileRejectsSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "socket")
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+
+	_, err = openStdinFile(path)
+	requireErrorMessageContains(t, err, "unsupported file type")
+}
+
+// Checks that a character device other than the null device is rejected.
+func TestOpenStdinFileRejectsOtherCharacterDevice(t *testing.T) {
+	path := "/dev/zero"
+
+	_, err := openStdinFile(path)
+	requireErrorMessageContains(t, err, "unsupported file type")
+}
+
+// Checks that a missing input path returns an error.
+func TestOpenStdinFileReturnsErrorForMissingPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing")
+
+	_, err := openStdinFile(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrNotExist)
+	}
+}
+
+// Checks that an unreadable input file returns a permission error.
+func TestOpenStdinFileReturnsPermissionErrorForUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires a non-root user")
+	}
+
+	path := filepath.Join(t.TempDir(), "unreadable")
+	err := os.WriteFile(path, []byte("input"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = openStdinFile(path)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrPermission)
+	}
+}
+
+// Checks that a symlink loop returns an error.
+func TestOpenStdinFileReturnsErrorForSymlinkLoop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cycle")
+	err := os.Symlink(path, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = openStdinFile(path)
+	if !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, syscall.ELOOP)
 	}
 }
 
@@ -170,9 +303,7 @@ func TestValidateOpenedStdinRejectsPipe(t *testing.T) {
 	defer pipeWriter.Close()
 
 	err = validateOpenedStdin(stdin)
-	if err == nil {
-		t.Fatal("got error:\n<nil>\nwant:\nunsupported file type")
-	}
+	requireErrorMessageContains(t, err, "unsupported file type")
 	requireClosedFile(t, stdin)
 }
 
@@ -347,4 +478,14 @@ func requireOpenFile(t *testing.T, file *os.File) {
 	if err != nil {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
+}
+
+// Checks that an error contains the expected text.
+func requireErrorMessageContains(t *testing.T, err error, want string) {
+	t.Helper()
+
+	if err != nil && strings.Contains(err.Error(), want) {
+		return
+	}
+	t.Fatalf("got error:\n%v\nwant error containing:\n%q", err, want)
 }
