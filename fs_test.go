@@ -137,6 +137,31 @@ func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
 	}
 }
 
+// Checks that the null device is recognized.
+func TestIsDevNullReturnsTrueForNullDevice(t *testing.T) {
+	info, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !isDevNull(info) {
+		t.Fatalf("got value:\nfalse\nwant:\ntrue")
+	}
+}
+
+// Checks that a regular file is not recognized as the null device.
+func TestIsDevNullReturnsFalseForRegularFile(t *testing.T) {
+	file := newTestOutput(t).file
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if isDevNull(info) {
+		t.Fatalf("got value:\ntrue\nwant:\nfalse")
+	}
+}
+
 // Checks that truncating a directory returns an error.
 func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
 	directory, err := os.Open(t.TempDir())
