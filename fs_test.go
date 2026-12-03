@@ -7,22 +7,38 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"testing"
 )
 
-func TestCloseOutputsWithNilStderr(t *testing.T) {
+// Checks that stdout is closed when stderr is nil.
+func TestCloseOutputsClosesStdoutWhenStderrIsNil(t *testing.T) {
 	stdout := newTestOutput(t)
 
 	err := closeOutputs(stdout, nil)
 	if err != nil {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
-
 	requireClosedFile(t, stdout.file)
 }
 
-func TestCloseOutputsWithSharedFile(t *testing.T) {
+// Checks that a stdout close error is returned when stderr is nil.
+func TestCloseOutputsReturnsErrorForClosedStdout(t *testing.T) {
+	stdout := newTestOutput(t)
+	err := stdout.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = closeOutputs(stdout, nil)
+	if err == nil {
+		t.Fatalf("got error:\n<nil>\nwant:\nclose error")
+	}
+}
+
+// Checks that a file shared by stdout and stderr is closed only once.
+func TestCloseOutputsClosesSharedFileOnce(t *testing.T) {
 	stdout := newTestOutput(t)
 	stderr := &output{file: stdout.file, path: stdout.path}
 
@@ -30,11 +46,43 @@ func TestCloseOutputsWithSharedFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
-
 	requireClosedFile(t, stdout.file)
 }
 
-func TestCloseOutputsWithSeparateFiles(t *testing.T) {
+// Checks that stderr is closed even when closing stdout returns an error.
+func TestCloseOutputsReturnsErrorAndClosesStderrWhenStdoutCloseFails(t *testing.T) {
+	stdout := newTestOutput(t)
+	stderr := newTestOutput(t)
+	err := stdout.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = closeOutputs(stdout, stderr)
+	if err == nil {
+		t.Fatalf("got error:\n<nil>\nwant:\nclose error")
+	}
+	requireClosedFile(t, stderr.file)
+}
+
+// Checks that stdout is closed when closing stderr returns an error.
+func TestCloseOutputsReturnsErrorAndClosesStdoutWhenStderrCloseFails(t *testing.T) {
+	stdout := newTestOutput(t)
+	stderr := newTestOutput(t)
+	err := stderr.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = closeOutputs(stdout, stderr)
+	if err == nil {
+		t.Fatalf("got error:\n<nil>\nwant:\nclose error")
+	}
+	requireClosedFile(t, stdout.file)
+}
+
+// Checks that separate stdout and stderr files are both closed.
+func TestCloseOutputsClosesSeparateFiles(t *testing.T) {
 	stdout := newTestOutput(t)
 	stderr := newTestOutput(t)
 
@@ -42,9 +90,100 @@ func TestCloseOutputsWithSeparateFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
-
 	requireClosedFile(t, stdout.file)
 	requireClosedFile(t, stderr.file)
+}
+
+// Checks that truncating a directory returns an error.
+func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
+	directory, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+
+	err = truncateAndRewind(directory)
+	if !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrInvalid)
+	}
+}
+
+// Checks that truncation returns an error for a closed file.
+func TestTruncateAndRewindReturnsErrorForClosedFile(t *testing.T) {
+	file := newTestOutput(t).file
+	err := file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = truncateAndRewind(file)
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
+	}
+}
+
+// Checks that a failed truncation leaves the file contents intact.
+func TestTruncateAndRewindReturnsErrorForReadOnlyFile(t *testing.T) {
+	output := newTestOutput(t)
+	wantContent := "preserve"
+	_, err := output.file.WriteString(wantContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = output.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readOnlyFile, err := os.Open(output.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnlyFile.Close()
+
+	err = truncateAndRewind(readOnlyFile)
+	if err == nil {
+		t.Fatalf("got error:\n<nil>\nwant:\ntruncate error")
+	}
+
+	data, err := os.ReadFile(output.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != wantContent {
+		t.Fatalf("got file content:\n%q\nwant:\n%q", data, wantContent)
+	}
+}
+
+// Checks that truncation clears the file and resets its position to the beginning.
+func TestTruncateAndRewindTruncatesAndRewinds(t *testing.T) {
+	file := newTestOutput(t).file
+	_, err := file.WriteString("discard")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = truncateAndRewind(file)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("got file size:\n%d\nwant:\n0", info.Size())
+	}
+
+	position, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if position != 0 {
+		t.Fatalf("got file position:\n%d\nwant:\n0", position)
+	}
 }
 
 // Creates a temporary output file for a test.
