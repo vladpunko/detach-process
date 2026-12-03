@@ -96,16 +96,13 @@ func TestCloseOutputsClosesSeparateFiles(t *testing.T) {
 
 // Checks that a regular output file is accepted and remains open.
 func TestValidateOpenedOutputAcceptsRegularFile(t *testing.T) {
-	file := newTestOutput(t).file
+	file := newTestFile(t)
 
 	err := validateOpenedOutput(file)
 	if err != nil {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
-	_, err = file.Stat()
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireOpenFile(t, file)
 }
 
 // Checks that a directory returns an error and closes the file.
@@ -125,13 +122,69 @@ func TestValidateOpenedOutputReturnsErrorForDirectory(t *testing.T) {
 
 // Checks that validation returns an error for a closed file.
 func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
-	file := newTestOutput(t).file
+	file := newTestFile(t)
 	err := file.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	err = validateOpenedOutput(file)
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
+	}
+}
+
+// Checks that a regular input file is accepted and remains open.
+func TestValidateOpenedStdinAcceptsRegularFile(t *testing.T) {
+	file := newTestFile(t)
+
+	err := validateOpenedStdin(file)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	requireOpenFile(t, file)
+}
+
+// Checks that the null device is accepted and remains open as stdin.
+func TestValidateOpenedStdinAcceptsNullDevice(t *testing.T) {
+	file, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	err = validateOpenedStdin(file)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	requireOpenFile(t, file)
+}
+
+// Checks that a pipe is rejected and closed.
+func TestValidateOpenedStdinRejectsPipe(t *testing.T) {
+	stdin, pipeWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	defer pipeWriter.Close()
+
+	err = validateOpenedStdin(stdin)
+	if err == nil {
+		t.Fatal("got error:\n<nil>\nwant:\nunsupported file type")
+	}
+	requireClosedFile(t, stdin)
+}
+
+// Checks that validation returns an error for a closed input file.
+func TestValidateOpenedStdinReturnsErrorForClosedFile(t *testing.T) {
+	file := newTestFile(t)
+	err := file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = validateOpenedStdin(file)
 	if !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
 	}
@@ -151,7 +204,7 @@ func TestIsDevNullReturnsTrueForNullDevice(t *testing.T) {
 
 // Checks that a regular file is not recognized as the null device.
 func TestIsDevNullReturnsFalseForRegularFile(t *testing.T) {
-	file := newTestOutput(t).file
+	file := newTestFile(t)
 	info, err := file.Stat()
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +231,7 @@ func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
 
 // Checks that truncation returns an error for a closed file.
 func TestTruncateAndRewindReturnsErrorForClosedFile(t *testing.T) {
-	file := newTestOutput(t).file
+	file := newTestFile(t)
 	err := file.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +279,7 @@ func TestTruncateAndRewindReturnsErrorForReadOnlyFile(t *testing.T) {
 
 // Checks that truncation clears the file and resets its position to the beginning.
 func TestTruncateAndRewindTruncatesAndRewinds(t *testing.T) {
-	file := newTestOutput(t).file
+	file := newTestFile(t)
 	_, err := file.WriteString("discard")
 	if err != nil {
 		t.Fatal(err)
@@ -258,13 +311,22 @@ func TestTruncateAndRewindTruncatesAndRewinds(t *testing.T) {
 func newTestOutput(t *testing.T) *output {
 	t.Helper()
 
-	file, err := os.CreateTemp(t.TempDir(), "output-*.log")
+	file := newTestFile(t)
+
+	return &output{file: file, path: file.Name()}
+}
+
+// Creates a temporary file for a test.
+func newTestFile(t *testing.T) *os.File {
+	t.Helper()
+
+	file, err := os.CreateTemp(t.TempDir(), "test-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { file.Close() })
 
-	return &output{file: file, path: file.Name()}
+	return file
 }
 
 // Checks that a file is closed.
@@ -274,5 +336,15 @@ func requireClosedFile(t *testing.T, file *os.File) {
 	_, err := file.Stat()
 	if !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
+	}
+}
+
+// Checks that a file remains open.
+func requireOpenFile(t *testing.T, file *os.File) {
+	t.Helper()
+
+	_, err := file.Stat()
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
 }
