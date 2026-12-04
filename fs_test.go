@@ -430,7 +430,7 @@ func TestValidateOpenedStdinAcceptsNullDevice(t *testing.T) {
 }
 
 // Checks that a pipe is rejected and closed.
-func TestValidateOpenedStdinRejectsPipe(t *testing.T) {
+func TestValidateOpenedStdinRejectsAndClosesPipe(t *testing.T) {
 	stdin, pipeWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -574,10 +574,120 @@ func TestTruncateAndRewindTruncatesAndRewinds(t *testing.T) {
 	}
 }
 
+// Checks that separate files are accepted and outputs are not shared.
+func TestCheckOutputFilesAcceptsSeparateFiles(t *testing.T) {
+	files := newCheckOutputFileInfos(t)
+
+	sharedOutputs, err := checkOutputFiles(
+		files.executable,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	if sharedOutputs {
+		t.Fatalf("got shared outputs:\ntrue\nwant:\nfalse")
+	}
+}
+
+// Checks that shared stdout and stderr files are detected.
+func TestCheckOutputFilesDetectsSharedOutputs(t *testing.T) {
+	files := newCheckOutputFileInfos(t)
+	files.stdout, files.stderr = newHardLinkedFileInfoPair(t)
+
+	sharedOutputs, err := checkOutputFiles(
+		files.executable,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	if !sharedOutputs {
+		t.Fatalf("got shared outputs:\nfalse\nwant:\ntrue")
+	}
+}
+
+// Checks that stdin must not share a file with stdout.
+func TestCheckOutputFilesRejectsStdinAliasWithStdout(t *testing.T) {
+	files := newCheckOutputFileInfos(t)
+	files.stdin, files.stdout = newHardLinkedFileInfoPair(t)
+
+	_, err := checkOutputFiles(
+		files.executable,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+	requireErrorMessageContains(
+		t,
+		err,
+		"stdin must differ from stdout and stderr",
+	)
+}
+
+// Checks that stdin must not share a file with stderr.
+func TestCheckOutputFilesRejectsStdinAliasWithStderr(t *testing.T) {
+	files := newCheckOutputFileInfos(t)
+	files.stdin, files.stderr = newHardLinkedFileInfoPair(t)
+
+	_, err := checkOutputFiles(
+		files.executable,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+	requireErrorMessageContains(
+		t,
+		err,
+		"stdin must differ from stdout and stderr",
+	)
+}
+
+// Checks that stdout must not share a file with the executable.
+func TestCheckOutputFilesRejectsExecutableAliasWithStdout(t *testing.T) {
+	files := newCheckOutputFileInfos(t)
+	files.executable, files.stdout = newHardLinkedFileInfoPair(t)
+
+	_, err := checkOutputFiles(
+		files.executable,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+	requireErrorMessageContains(
+		t,
+		err,
+		"stdout and stderr must differ from executable",
+	)
+}
+
+// Checks that stderr must not share a file with the executable.
+func TestCheckOutputFilesRejectsExecutableAliasWithStderr(t *testing.T) {
+	files := newCheckOutputFileInfos(t)
+	files.executable, files.stderr = newHardLinkedFileInfoPair(t)
+
+	_, err := checkOutputFiles(
+		files.executable,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+	requireErrorMessageContains(
+		t,
+		err,
+		"stdout and stderr must differ from executable",
+	)
+}
+
 // Creates a temporary output file for a test.
 func newTestOutput(t *testing.T) *output {
 	t.Helper()
 
+	// Create the file used as test output.
 	file := newTestFile(t)
 
 	return &output{file: file, path: file.Name()}
@@ -594,6 +704,68 @@ func newTestFile(t *testing.T) *os.File {
 	t.Cleanup(func() { file.Close() })
 
 	return file
+}
+
+// Returns file information for a new temporary file.
+func newTestFileInfo(t *testing.T) os.FileInfo {
+	t.Helper()
+
+	// Create the file whose information the test needs.
+	file := newTestFile(t)
+
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return info
+}
+
+// Holds file information for the executable and standard streams.
+type checkOutputFileInfos struct {
+	executable os.FileInfo
+	stdin      os.FileInfo
+	stdout     os.FileInfo
+	stderr     os.FileInfo
+}
+
+// Returns file information for separate files.
+func newCheckOutputFileInfos(t *testing.T) checkOutputFileInfos {
+	t.Helper()
+
+	return checkOutputFileInfos{
+		executable: newTestFileInfo(t),
+		stdin:      newTestFileInfo(t),
+		stdout:     newTestFileInfo(t),
+		stderr:     newTestFileInfo(t),
+	}
+}
+
+// Returns file information for two hard links to the same file.
+func newHardLinkedFileInfoPair(t *testing.T) (os.FileInfo, os.FileInfo) {
+	t.Helper()
+
+	// Create the original file for the hard link.
+	file := newTestFile(t)
+	directory := filepath.Dir(file.Name())
+	aliasPath := filepath.Join(directory, "alias")
+	// Give the same file a second path for alias checks.
+	err := os.Link(file.Name(), aliasPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Collect file information for both paths to the same file.
+	aliasInfo, err := os.Stat(aliasPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileInfo, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return fileInfo, aliasInfo
 }
 
 // Checks that a file is closed.
