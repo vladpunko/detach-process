@@ -43,9 +43,9 @@ type output struct {
 // implementation without package-level state.
 type processExecutor struct {
 	Start func(
-		executablePath string,
-		commandArgs []string,
-		processAttributes *os.ProcAttr,
+		path string,
+		args []string,
+		attributes *os.ProcAttr,
 	) (*os.Process, error)
 }
 
@@ -436,8 +436,8 @@ func truncateAndRewind(file *os.File) error {
 
 // Starts the command in a new session while ignoring hangup signals.
 func (executor processExecutor) startDetachedProcess(
-	executablePath string,
-	commandArgs []string,
+	path string,
+	args []string,
 	stdinFile, stdoutFile, stderrFile *os.File,
 ) (*os.Process, error) {
 	// Remember the original handling so an existing ignore setting is preserved.
@@ -446,8 +446,8 @@ func (executor processExecutor) startDetachedProcess(
 
 	// Start the child while hangup signals are ignored.
 	process, err := executor.Start(
-		executablePath,
-		commandArgs,
+		path,
+		args,
 		&os.ProcAttr{
 			Dir: "",
 			Env: nil, // inherit the parent process's environment

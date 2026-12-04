@@ -24,7 +24,7 @@ const USAGE_LINE = "Usage: detach [options] [--] command [arguments...]"
 
 // Checks that text is written to stdout with a trailing newline.
 func TestWriteStdoutWritesLine(t *testing.T) {
-	// Restore signal handling before the next test runs.
+	// Keep this test from changing the runner's signal setting.
 	preserveSignal(t, syscall.SIGPIPE)
 	file := newTestFile(t)
 	useTestStdout(t, file)
@@ -36,22 +36,18 @@ func TestWriteStdoutWritesLine(t *testing.T) {
 
 // Checks that a broken pipe returns an error and leaves signal handling unchanged.
 func TestWriteStdoutReturnsBrokenPipeErrorAndPreservesSignalState(t *testing.T) {
-	// Restore the original signal setting after this test.
+	// Restore the setting that was active before the broken-pipe check.
 	preserveSignal(t, syscall.SIGPIPE)
-	// Start unignored to verify that the write restores this state.
+	// Begin unignored so the write's effect on the setting is observable.
 	stopIgnoringSignal(syscall.SIGPIPE)
 
 	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { writer.Close() })
 
 	// Close the reader so writing to stdout returns a broken pipe error.
 	err = reader.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	useTestStdout(t, writer)
 
 	err = writeStdout("message")
@@ -63,9 +59,9 @@ func TestWriteStdoutReturnsBrokenPipeErrorAndPreservesSignalState(t *testing.T) 
 
 // Checks that an existing signal ignore setting is preserved.
 func TestWriteStdoutPreservesIgnoredSignal(t *testing.T) {
-	// Restore the original signal setting after this test.
+	// Leave the runner's original setting intact after this check.
 	preserveSignal(t, syscall.SIGPIPE)
-	// Ignore the signal before writing to test that the setting is preserved.
+	// Begin ignored to check that writing does not change the setting.
 	signal.Ignore(syscall.SIGPIPE)
 
 	file := newTestFile(t)
@@ -263,9 +259,7 @@ func TestCloseOutputsClosesStdoutWhenStderrIsNil(t *testing.T) {
 func TestCloseOutputsReturnsErrorForClosedStdout(t *testing.T) {
 	stdout := newTestOutput(t)
 	err := stdout.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = closeOutputs(stdout, nil)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -286,9 +280,7 @@ func TestCloseOutputsReturnsErrorAndClosesStderrWhenStdoutCloseFails(t *testing.
 	stdout := newTestOutput(t)
 	stderr := newTestOutput(t)
 	err := stdout.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = closeOutputs(stdout, stderr)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -300,9 +292,7 @@ func TestCloseOutputsReturnsErrorAndClosesStdoutWhenStderrCloseFails(t *testing.
 	stdout := newTestOutput(t)
 	stderr := newTestOutput(t)
 	err := stderr.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = closeOutputs(stdout, stderr)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -314,13 +304,9 @@ func TestCloseOutputsReturnsBothCloseErrors(t *testing.T) {
 	stdout := newTestOutput(t)
 	stderr := newTestOutput(t)
 	err := stdout.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	err = stderr.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = closeOutputs(stdout, stderr)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -351,9 +337,7 @@ func TestValidateOpenedOutputAcceptsRegularFile(t *testing.T) {
 // Checks that a directory returns an error and closes the file.
 func TestValidateOpenedOutputReturnsErrorForDirectory(t *testing.T) {
 	directory, err := os.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer directory.Close()
 
 	err = validateOpenedOutput(directory)
@@ -365,9 +349,7 @@ func TestValidateOpenedOutputReturnsErrorForDirectory(t *testing.T) {
 func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
 	file := newTestFile(t)
 	err := file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = validateOpenedOutput(file)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -384,9 +366,7 @@ func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
 
 	// Close the handle before checking that the file remains on disk.
 	err = output.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	directory := filepath.Dir(path)
 	if directory != wantDirectory {
@@ -410,9 +390,7 @@ func TestOpenOutputOpensExistingFileWithoutTruncating(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output")
 	wantContent := "preserve"
 	err := os.WriteFile(path, []byte(wantContent), 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	output, err := openOutput(path, "")
 	requireNoError(t, err)
@@ -443,9 +421,7 @@ func TestOpenOutputCreatesFileWithPrivatePermissions(t *testing.T) {
 	defer output.file.Close()
 
 	info, err := output.file.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	permissions := info.Mode().Perm() & 0077
 	if permissions != 0 {
 		t.Fatalf("got group and other permissions:\n%#o\nwant:\n0", permissions)
@@ -506,9 +482,7 @@ func TestOpenOutputReturnsPermissionErrorForReadOnlyFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "read-only")
 	err := os.WriteFile(path, []byte("content"), 0400)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	_, err = openOutput(path, "")
 	requireErrorIs(t, err, os.ErrPermission)
@@ -518,9 +492,7 @@ func TestOpenOutputReturnsPermissionErrorForReadOnlyFile(t *testing.T) {
 func TestOpenStdinFileOpensRegularFileReadOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "input")
 	err := os.WriteFile(path, nil, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	stdinFile, err := openStdinFile(path)
 	requireNoError(t, err)
@@ -543,9 +515,7 @@ func TestOpenStdinFileAcceptsNullDevice(t *testing.T) {
 func TestOpenStdinFileAcceptsSymlinkToNullDevice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "null")
 	err := os.Symlink(os.DevNull, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	stdinFile, err := openStdinFile(path)
 	requireNoError(t, err)
@@ -602,9 +572,7 @@ func TestOpenStdinFileReturnsPermissionErrorForUnreadableFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "unreadable")
 	err := os.WriteFile(path, []byte("input"), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	_, err = openStdinFile(path)
 	requireErrorIs(t, err, os.ErrPermission)
@@ -630,9 +598,7 @@ func TestValidateOpenedStdinAcceptsRegularFile(t *testing.T) {
 // Checks that the null device is accepted and remains open as stdin.
 func TestValidateOpenedStdinAcceptsNullDevice(t *testing.T) {
 	file, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer file.Close()
 
 	err = validateOpenedStdin(file)
@@ -643,9 +609,7 @@ func TestValidateOpenedStdinAcceptsNullDevice(t *testing.T) {
 // Checks that a pipe is rejected and closed.
 func TestValidateOpenedStdinRejectsAndClosesPipe(t *testing.T) {
 	stdin, pipeWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer stdin.Close()
 	defer pipeWriter.Close()
 
@@ -658,9 +622,7 @@ func TestValidateOpenedStdinRejectsAndClosesPipe(t *testing.T) {
 func TestValidateOpenedStdinReturnsErrorForClosedFile(t *testing.T) {
 	file := newTestFile(t)
 	err := file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = validateOpenedStdin(file)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -669,9 +631,7 @@ func TestValidateOpenedStdinReturnsErrorForClosedFile(t *testing.T) {
 // Checks that the null device is recognized.
 func TestIsDevNullReturnsTrueForNullDevice(t *testing.T) {
 	info, err := os.Stat(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	if !isDevNull(info) {
 		t.Fatal("got value:\nfalse\nwant:\ntrue")
@@ -682,9 +642,7 @@ func TestIsDevNullReturnsTrueForNullDevice(t *testing.T) {
 func TestIsDevNullReturnsFalseForRegularFile(t *testing.T) {
 	file := newTestFile(t)
 	info, err := file.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	if isDevNull(info) {
 		t.Fatal("got value:\ntrue\nwant:\nfalse")
@@ -694,9 +652,7 @@ func TestIsDevNullReturnsFalseForRegularFile(t *testing.T) {
 // Checks that truncating a directory returns an error.
 func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
 	directory, err := os.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer directory.Close()
 
 	err = truncateAndRewind(directory)
@@ -707,9 +663,7 @@ func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
 func TestTruncateAndRewindReturnsErrorForClosedFile(t *testing.T) {
 	file := newTestFile(t)
 	err := file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = truncateAndRewind(file)
 	requireErrorIs(t, err, os.ErrClosed)
@@ -889,9 +843,7 @@ func TestPrepareOutputsReturnsErrorForMissingExecutable(t *testing.T) {
 func TestPrepareOutputsReturnsErrorForClosedStdin(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	err := files.stdin.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = files.prepareOutputs()
 	requireErrorIs(t, err, os.ErrClosed)
@@ -903,9 +855,7 @@ func TestPrepareOutputsReturnsErrorForClosedStdin(t *testing.T) {
 func TestPrepareOutputsReturnsErrorForClosedStdout(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	err := files.stdout.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = files.prepareOutputs()
 	requireErrorIs(t, err, os.ErrClosed)
@@ -917,9 +867,7 @@ func TestPrepareOutputsReturnsErrorForClosedStdout(t *testing.T) {
 func TestPrepareOutputsReturnsErrorForClosedStderr(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	err := files.stderr.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	err = files.prepareOutputs()
 	requireErrorIs(t, err, os.ErrClosed)
@@ -956,6 +904,133 @@ func TestPrepareOutputsReturnsStderrTruncateError(t *testing.T) {
 	requireErrorMessageContains(t, err, "stderr: truncate")
 	requireFileContent(t, files.stdout.path, "")
 	requireFileContent(t, files.stderr.path, "stderr")
+}
+
+// Checks that the process start function receives the command and attributes.
+func TestStartDetachedProcessPassesCommandAndAttributes(t *testing.T) {
+	// Set up the streams, command, and expected process attributes.
+	stdinFile := newTestFile(t)
+	stdoutFile := newTestFile(t)
+	stderrFile := newTestFile(t)
+
+	executablePath := "program"
+	commandArgs := []string{executablePath, "argument"}
+	wantAttributes := &os.ProcAttr{
+		Files: []*os.File{
+			stdinFile,
+			stdoutFile,
+			stderrFile,
+		},
+		Sys: &syscall.SysProcAttr{Setsid: true},
+	}
+
+	// Record the request without launching a child process.
+	var gotPath string
+	var gotArgs []string
+	var gotAttributes *os.ProcAttr
+	executor := processExecutor{
+		Start: func(
+			path string,
+			args []string,
+			attributes *os.ProcAttr,
+		) (*os.Process, error) {
+			gotPath, gotArgs, gotAttributes = path, args, attributes
+
+			return nil, nil
+		},
+	}
+
+	// Preserve the original setting because startup changes it temporarily.
+	preserveSignal(t, syscall.SIGHUP)
+
+	_, err := executor.startDetachedProcess(
+		executablePath,
+		commandArgs,
+		stdinFile,
+		stdoutFile,
+		stderrFile,
+	)
+	requireNoError(t, err)
+
+	// Check the request passed to the starter.
+	if gotPath != executablePath {
+		t.Fatalf("got executable path:\n%q\nwant:\n%q", gotPath, executablePath)
+	}
+	if !reflect.DeepEqual(gotArgs, commandArgs) {
+		t.Fatalf("got command arguments:\n%q\nwant:\n%q", gotArgs, commandArgs)
+	}
+	if !reflect.DeepEqual(gotAttributes, wantAttributes) {
+		t.Fatalf(
+			"got process attributes:\n%#v\nwant:\n%#v",
+			gotAttributes,
+			wantAttributes,
+		)
+	}
+}
+
+// Checks that the ignore setting is enabled only while the process starts.
+func TestStartDetachedProcessIgnoresSignalDuringStart(t *testing.T) {
+	// Return to the runner's original setting when the test ends.
+	preserveSignal(t, syscall.SIGHUP)
+	// Begin unignored so the callback can observe the temporary setting.
+	stopIgnoringSignal(syscall.SIGHUP)
+	var signalIgnoredDuringStart bool
+	executor := processExecutor{
+		Start: func(string, []string, *os.ProcAttr) (*os.Process, error) {
+			// Capture the ignore setting while the start call is in progress.
+			signalIgnoredDuringStart = signal.Ignored(syscall.SIGHUP)
+
+			return nil, nil
+		},
+	}
+
+	_, err := executor.startDetachedProcess("", nil, nil, nil, nil)
+	requireNoError(t, err)
+	if !signalIgnoredDuringStart {
+		t.Fatal("got signal ignored during start:\nfalse\nwant:\ntrue")
+	}
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Fatal("got signal ignored after start:\ntrue\nwant:\nfalse")
+	}
+}
+
+// Checks that an existing signal ignore setting survives process startup.
+func TestStartDetachedProcessPreservesIgnoredSignal(t *testing.T) {
+	// Keep this setup from affecting later tests.
+	preserveSignal(t, syscall.SIGHUP)
+	// Begin ignored to check that startup leaves the existing setting alone.
+	signal.Ignore(syscall.SIGHUP)
+	executor := processExecutor{
+		Start: func(string, []string, *os.ProcAttr) (*os.Process, error) {
+			return nil, nil
+		},
+	}
+
+	_, err := executor.startDetachedProcess("", nil, nil, nil, nil)
+	requireNoError(t, err)
+	if !signal.Ignored(syscall.SIGHUP) {
+		t.Fatal("got signal ignored after start:\nfalse\nwant:\ntrue")
+	}
+}
+
+// Checks that a process start error is returned and signal handling is restored.
+func TestStartDetachedProcessReturnsStartErrorAndRestoresSignal(t *testing.T) {
+	// Restore the initial setting even if the starter returns an error.
+	preserveSignal(t, syscall.SIGHUP)
+	// Begin unignored to verify that the error path restores that state.
+	stopIgnoringSignal(syscall.SIGHUP)
+	startErr := errors.New("process start error")
+	executor := processExecutor{
+		Start: func(string, []string, *os.ProcAttr) (*os.Process, error) {
+			return nil, startErr
+		},
+	}
+
+	_, err := executor.startDetachedProcess("", nil, nil, nil, nil)
+	requireErrorIs(t, err, startErr)
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Fatal("got signal ignored after start:\ntrue\nwant:\nfalse")
+	}
 }
 
 // Creates a temporary output file for a test.
@@ -1018,15 +1093,11 @@ func shareTestOutputFile(t *testing.T, files *prepareOutputsFiles) *os.File {
 	t.Helper()
 
 	err := files.stderr.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	// Give stderr its own handle so closing it does not close stdout.
 	sharedStderrFile, err := os.OpenFile(files.stdout.path, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { sharedStderrFile.Close() })
 
 	files.stderr.file = sharedStderrFile
@@ -1040,9 +1111,7 @@ func writeTestFile(t *testing.T, file *os.File, content string) {
 	t.Helper()
 
 	_, err := file.WriteString(content)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 }
 
 // Checks the content stored at a path.
@@ -1050,9 +1119,7 @@ func requireFileContent(t *testing.T, path, want string) {
 	t.Helper()
 
 	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if string(got) != want {
 		t.Fatalf("got file content:\n%q\nwant:\n%q", got, want)
 	}
@@ -1063,9 +1130,7 @@ func requireFileRewound(t *testing.T, file *os.File) {
 	t.Helper()
 
 	position, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if position != 0 {
 		t.Fatalf("got file position:\n%d\nwant:\n0", position)
 	}
@@ -1076,14 +1141,10 @@ func reopenTestOutputReadOnly(t *testing.T, output *output) {
 	t.Helper()
 
 	err := output.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	readOnlyFile, err := os.Open(output.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { readOnlyFile.Close() })
 
 	// Use the read-only handle to make truncation fail.
@@ -1095,9 +1156,7 @@ func newTestFile(t *testing.T) *os.File {
 	t.Helper()
 
 	file, err := os.CreateTemp(t.TempDir(), "test-*")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { file.Close() })
 
 	return file
@@ -1109,9 +1168,7 @@ func newTestExecutable(t *testing.T) string {
 
 	file := newTestFile(t)
 	err := file.Chmod(0700)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	return file.Name()
 }
@@ -1121,13 +1178,9 @@ func relativeTestPath(t *testing.T, path string) string {
 	t.Helper()
 
 	workingDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	relativePath, err := filepath.Rel(workingDirectory, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	return relativePath
 }
@@ -1138,9 +1191,7 @@ func newNamedPipePath(t *testing.T) string {
 
 	path := filepath.Join(t.TempDir(), "pipe")
 	err := syscall.Mkfifo(path, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	return path
 }
@@ -1151,9 +1202,7 @@ func newSocketPath(t *testing.T) string {
 
 	path := filepath.Join(t.TempDir(), "socket")
 	socket, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { socket.Close() })
 
 	return path
@@ -1165,9 +1214,7 @@ func newSymlinkLoopPath(t *testing.T) string {
 
 	path := filepath.Join(t.TempDir(), "cycle")
 	err := os.Symlink(path, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	return path
 }
@@ -1180,9 +1227,7 @@ func newTestFileInfo(t *testing.T) os.FileInfo {
 	file := newTestFile(t)
 
 	info, err := file.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	return info
 }
@@ -1217,19 +1262,13 @@ func newHardLinkedFileInfoPair(t *testing.T) (os.FileInfo, os.FileInfo) {
 	aliasPath := filepath.Join(directory, "alias")
 	// Give the same file a second path for alias checks.
 	err := os.Link(file.Name(), aliasPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	// Collect file information for both paths to the same file.
 	aliasInfo, err := os.Stat(aliasPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	fileInfo, err := file.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	return fileInfo, aliasInfo
 }
