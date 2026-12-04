@@ -71,16 +71,12 @@ func main() {
 
 // Writes to stdout without letting a broken pipe terminate the process.
 func writeStdout(text string) error {
-	wasSignalIgnored := signal.Ignored(syscall.SIGPIPE)
-	signal.Ignore(syscall.SIGPIPE)
-
-	_, err := fmt.Fprintln(os.Stdout, text)
-
-	// Restore the default handling only if it was not already ignored.
-	if !wasSignalIgnored {
-		signal.Reset(syscall.SIGPIPE)
+	if !signal.Ignored(syscall.SIGPIPE) {
+		signals := notifySignal(syscall.SIGPIPE)
+		defer signal.Stop(signals)
 	}
 
+	_, err := fmt.Fprintln(os.Stdout, text)
 	return err
 }
 
@@ -453,10 +449,22 @@ func startDetachedProcess(
 
 	// Restore the original handling only if this function changed it.
 	if !wasSignalIgnored {
-		signal.Reset(syscall.SIGHUP)
+		signals := notifySignal(syscall.SIGHUP)
+		signal.Stop(signals)
 	}
 
 	return process, err
+}
+
+// Registers a signal notification and returns its channel for cleanup.
+func notifySignal(sig os.Signal) chan os.Signal {
+	// No goroutine reads this channel, so leave room for one signal.
+	signals := make(chan os.Signal, 1)
+
+	// Register the channel to temporarily change how the signal is handled.
+	signal.Notify(signals, sig)
+
+	return signals
 }
 
 func closeOutputs(stdout *output, stderr *output) error {
