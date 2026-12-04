@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,77 @@ func TestWriteStdoutPreservesIgnoredSignal(t *testing.T) {
 	if !signal.Ignored(syscall.SIGPIPE) {
 		t.Fatal("got signal ignored:\nfalse\nwant:\ntrue")
 	}
+}
+
+// Checks that an absolute executable path is returned unchanged.
+func TestResolveExecutableReturnsAbsolutePath(t *testing.T) {
+	path := newTestExecutable(t)
+
+	got, err := resolveExecutable(path)
+	requireNoError(t, err)
+	requirePath(t, got, path)
+}
+
+// Checks that a relative executable path is made absolute.
+func TestResolveExecutableResolvesRelativePath(t *testing.T) {
+	path := newTestExecutable(t)
+	relativePath := relativeTestPath(t, path)
+
+	got, err := resolveExecutable(relativePath)
+	requireNoError(t, err)
+	requirePath(t, got, path)
+}
+
+// Checks that a command found on the search path resolves to its absolute path.
+func TestResolveExecutableFindsCommandOnPath(t *testing.T) {
+	path := newTestExecutable(t)
+	t.Setenv("PATH", filepath.Dir(path))
+
+	got, err := resolveExecutable(filepath.Base(path))
+	requireNoError(t, err)
+	requirePath(t, got, path)
+}
+
+// Checks that a missing command returns a lookup error with command context.
+func TestResolveExecutableReturnsErrorForMissingCommand(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	path, err := resolveExecutable("missing-command")
+	requireErrorIs(t, err, exec.ErrNotFound)
+	requireErrorMessageContains(t, err, "command:")
+	requirePath(t, path, "")
+}
+
+// Checks that a command found through a relative search path is rejected.
+func TestResolveExecutableRejectsCommandOnRelativeSearchPath(t *testing.T) {
+	path := newTestExecutable(t)
+	relativeDirectory := relativeTestPath(t, filepath.Dir(path))
+	t.Setenv("PATH", relativeDirectory)
+	// Enforce rejection even if the surrounding environment disables it.
+	t.Setenv("GODEBUG", "execerrdot=1")
+
+	got, err := resolveExecutable(filepath.Base(path))
+	requireErrorIs(t, err, exec.ErrDot)
+	requirePath(t, got, "")
+}
+
+// Checks that a file without execute permission returns a permission error.
+func TestResolveExecutableReturnsErrorForNonExecutableFile(t *testing.T) {
+	file := newTestFile(t)
+	path := file.Name()
+
+	got, err := resolveExecutable(path)
+	requireErrorIs(t, err, os.ErrPermission)
+	requirePath(t, got, "")
+}
+
+// Checks that a directory is rejected as an executable.
+func TestResolveExecutableRejectsDirectory(t *testing.T) {
+	path := t.TempDir()
+
+	got, err := resolveExecutable(path)
+	requireErrorIs(t, err, syscall.EISDIR)
+	requirePath(t, got, "")
 }
 
 // Checks that stdout is closed when stderr is nil.
@@ -201,14 +273,12 @@ func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
 	requireNoError(t, err)
 }
 
-// Checks that a temporary output creation error is returned.
-func TestOpenOutputReturnsErrorForInvalidTemporaryPattern(t *testing.T) {
-	path := filepath.Join("nested", "output.*.log")
+// Checks that a temporary file pattern cannot contain a path separator.
+func TestOpenOutputRejectsTemporaryPatternWithPathSeparator(t *testing.T) {
+	pattern := filepath.Join("nested", "output.*.log")
 
-	_, err := openOutput("", path)
-	if err == nil {
-		t.Fatal("got error:\n<nil>\nwant:\ncreate temporary file error")
-	}
+	_, err := openOutput("", pattern)
+	requireErrorMessageContains(t, err, "pattern contains path separator")
 }
 
 // Checks that an existing output file is opened without truncating it.
@@ -230,22 +300,13 @@ func TestOpenOutputOpensExistingFileWithoutTruncating(t *testing.T) {
 // Checks that a relative output path is returned as an absolute path.
 func TestOpenOutputResolvesRelativePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output")
-	workingDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	relativePath, err := filepath.Rel(workingDirectory, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	relativePath := relativeTestPath(t, path)
 
 	output, err := openOutput(relativePath, "")
 	requireNoError(t, err)
 	defer output.file.Close()
 
-	if output.path != path {
-		t.Fatalf("got output path:\n%q\nwant:\n%q", output.path, path)
-	}
+	requirePath(t, output.path, path)
 	requireOpenFile(t, output.file)
 }
 
@@ -538,9 +599,7 @@ func TestTruncateAndRewindReturnsErrorForReadOnlyFile(t *testing.T) {
 	reopenTestOutputReadOnly(t, output)
 
 	err := truncateAndRewind(output.file)
-	if err == nil {
-		t.Fatal("got error:\n<nil>\nwant:\ntruncate error")
-	}
+	requireErrorMessageContains(t, err, "truncate")
 	requireFileContent(t, output.path, wantContent)
 }
 
@@ -760,10 +819,7 @@ func TestPrepareOutputsReturnsStdoutTruncateError(t *testing.T) {
 	reopenTestOutputReadOnly(t, files.stdout)
 
 	err := files.prepareOutputs()
-	if err == nil {
-		t.Fatal("got error:\n<nil>\nwant:\ntruncate error")
-	}
-	requireErrorMessageContains(t, err, "stdout:")
+	requireErrorMessageContains(t, err, "stdout: truncate")
 	requireOutputsUnchanged(t, files)
 }
 
@@ -773,10 +829,7 @@ func TestPrepareOutputsReturnsStderrTruncateError(t *testing.T) {
 	reopenTestOutputReadOnly(t, files.stderr)
 
 	err := files.prepareOutputs()
-	if err == nil {
-		t.Fatal("got error:\n<nil>\nwant:\ntruncate error")
-	}
-	requireErrorMessageContains(t, err, "stderr:")
+	requireErrorMessageContains(t, err, "stderr: truncate")
 	requireFileContent(t, files.stdout.path, "")
 	requireFileContent(t, files.stderr.path, "stderr")
 }
@@ -926,6 +979,35 @@ func newTestFile(t *testing.T) *os.File {
 	return file
 }
 
+// Creates a file with execute permission for command lookup tests.
+func newTestExecutable(t *testing.T) string {
+	t.Helper()
+
+	file := newTestFile(t)
+	err := file.Chmod(0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return file.Name()
+}
+
+// Returns a path relative to the test process's working directory.
+func relativeTestPath(t *testing.T, path string) string {
+	t.Helper()
+
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativePath, err := filepath.Rel(workingDirectory, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return relativePath
+}
+
 // Creates a named pipe for a file type check.
 func newNamedPipePath(t *testing.T) string {
 	t.Helper()
@@ -1042,6 +1124,15 @@ func requireErrorIs(t *testing.T, err, want error) {
 
 	if !errors.Is(err, want) {
 		t.Fatalf("got error:\n%v\nwant:\n%v", err, want)
+	}
+}
+
+// Checks that a path matches the expected path.
+func requirePath(t *testing.T, got, want string) {
+	t.Helper()
+
+	if got != want {
+		t.Fatalf("got path:\n%q\nwant:\n%q", got, want)
 	}
 }
 
