@@ -136,6 +136,142 @@ func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
 	}
 }
 
+// Checks that a temporary output file remains after it is closed.
+func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
+	const wantDirectory = "/tmp"
+
+	output, err := openOutput("", "stdout.*.log")
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	path := output.path
+	defer os.Remove(path)
+	defer output.file.Close()
+
+	directory := filepath.Dir(path)
+	if directory != wantDirectory {
+		t.Fatalf("got output directory:\n%q\nwant:\n%q", directory, wantDirectory)
+	}
+
+	err = output.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = os.Stat(path)
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+}
+
+// Checks that a temporary output creation error is returned.
+func TestOpenOutputReturnsErrorForInvalidTemporaryPattern(t *testing.T) {
+	path := filepath.Join("nested", "output.*.log")
+
+	_, err := openOutput("", path)
+	if err == nil {
+		t.Fatal("got error:\n<nil>\nwant:\ncreate temporary file error")
+	}
+}
+
+// Checks that an existing output file is opened without truncating it.
+func TestOpenOutputOpensExistingFileWithoutTruncating(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+	wantContent := "preserve"
+	err := os.WriteFile(path, []byte(wantContent), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := openOutput(path, "")
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	defer output.file.Close()
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != wantContent {
+		t.Fatalf("got file content:\n%q\nwant:\n%q", content, wantContent)
+	}
+}
+
+// Checks that a relative output path is returned as an absolute path.
+func TestOpenOutputResolvesRelativePath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativePath, err := filepath.Rel(workingDirectory, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := openOutput(relativePath, "")
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+	defer output.file.Close()
+
+	if output.path != path {
+		t.Fatalf("got output path:\n%q\nwant:\n%q", output.path, path)
+	}
+	requireOpenFile(t, output.file)
+}
+
+// Checks that a directory is rejected as an output file.
+func TestOpenOutputRejectsDirectory(t *testing.T) {
+	directory := t.TempDir()
+
+	_, err := openOutput(directory, "")
+	requireErrorMessageContains(t, err, "unsupported output file type")
+}
+
+// Checks that an output file cannot be created when its parent is missing.
+func TestOpenOutputReturnsErrorForMissingParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "output")
+
+	_, err := openOutput(path, "")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrNotExist)
+	}
+}
+
+// Checks that a symlink loop returns an error.
+func TestOpenOutputReturnsErrorForSymlinkLoop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cycle")
+	err := os.Symlink(path, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = openOutput(path, "")
+	if !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, syscall.ELOOP)
+	}
+}
+
+// Checks that a read-only output file returns a permission error.
+func TestOpenOutputReturnsPermissionErrorForReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires a non-root user")
+	}
+
+	path := filepath.Join(t.TempDir(), "read-only")
+	err := os.WriteFile(path, []byte("content"), 0400)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = openOutput(path, "")
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrPermission)
+	}
+}
+
 // Checks that a regular input path opens the file read-only.
 func TestOpenStdinFileOpensRegularFileReadOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "input")
@@ -227,7 +363,7 @@ func TestOpenStdinFileRejectsOtherCharacterDevice(t *testing.T) {
 
 // Checks that a missing input path returns an error.
 func TestOpenStdinFileReturnsErrorForMissingPath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing")
+	path := filepath.Join(t.TempDir(), "missing", "input")
 
 	_, err := openStdinFile(path)
 	if !errors.Is(err, os.ErrNotExist) {
