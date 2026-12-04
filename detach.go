@@ -39,6 +39,16 @@ type output struct {
 	path string
 }
 
+// Keeps process startup scoped to a command so its methods share one
+// implementation without package-level state.
+type processExecutor struct {
+	Start func(
+		executablePath string,
+		commandArgs []string,
+		processAttributes *os.ProcAttr,
+	) (*os.Process, error)
+}
+
 // The main function starts the detach command.
 func main() {
 	// Print the version when no arguments are given.
@@ -62,7 +72,8 @@ func main() {
 	}
 
 	// Start the requested command.
-	err = run(args)
+	executor := processExecutor{Start: os.StartProcess}
+	err = executor.run(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -121,7 +132,7 @@ func parseArguments(args []string) (arguments, error) {
 }
 
 // Starts the requested command in a new session and reports its process details.
-func run(args arguments) (runErr error) {
+func (executor processExecutor) run(args arguments) (runErr error) {
 	// Resolve the executable before preparing the command's streams.
 	executablePath, err := resolveExecutable(args.command[0])
 	if err != nil {
@@ -166,7 +177,7 @@ func run(args arguments) (runErr error) {
 	}
 
 	// Detach.
-	process, err := startDetachedProcess(
+	process, err := executor.startDetachedProcess(
 		executablePath,
 		args.command,
 		stdinFile,
@@ -424,9 +435,9 @@ func truncateAndRewind(file *os.File) error {
 }
 
 // Starts the command in a new session while ignoring hangup signals.
-func startDetachedProcess(
+func (executor processExecutor) startDetachedProcess(
 	executablePath string,
-	command []string,
+	commandArgs []string,
 	stdinFile, stdoutFile, stderrFile *os.File,
 ) (*os.Process, error) {
 	// Remember the original handling so an existing ignore setting is preserved.
@@ -434,18 +445,22 @@ func startDetachedProcess(
 	signal.Ignore(syscall.SIGHUP)
 
 	// Start the child while hangup signals are ignored.
-	process, err := os.StartProcess(executablePath, command, &os.ProcAttr{
-		Dir: "",
-		Env: nil, // inherit the parent process's environment
-		Files: []*os.File{
-			stdinFile,  // FD 0
-			stdoutFile, // FD 1
-			stderrFile, // FD 2
+	process, err := executor.Start(
+		executablePath,
+		commandArgs,
+		&os.ProcAttr{
+			Dir: "",
+			Env: nil, // inherit the parent process's environment
+			Files: []*os.File{
+				stdinFile,  // FD 0
+				stdoutFile, // FD 1
+				stderrFile, // FD 2
+			},
+			Sys: &syscall.SysProcAttr{
+				Setsid: true, // start a new session
+			},
 		},
-		Sys: &syscall.SysProcAttr{
-			Setsid: true, // start a new session
-		},
-	})
+	)
 
 	// Restore the original handling only if this function changed it.
 	if !wasSignalIgnored {
