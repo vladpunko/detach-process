@@ -10,11 +10,68 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 )
+
+// Checks that text is written to stdout with a trailing newline.
+func TestWriteStdoutWritesLine(t *testing.T) {
+	// Restore signal handling before the next test runs.
+	preserveSignal(t, syscall.SIGPIPE)
+	file := newTestFile(t)
+	useTestStdout(t, file)
+
+	err := writeStdout("message")
+	requireNoError(t, err)
+	requireFileContent(t, file.Name(), "message\n")
+}
+
+// Checks that a broken pipe returns an error and leaves signal handling unchanged.
+func TestWriteStdoutReturnsBrokenPipeErrorAndPreservesSignalState(t *testing.T) {
+	// Restore the original signal setting after this test.
+	preserveSignal(t, syscall.SIGPIPE)
+	// Start unignored to verify that the write restores this state.
+	stopIgnoringSignal(syscall.SIGPIPE)
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close() })
+
+	// Close the reader so writing to stdout returns a broken pipe error.
+	err = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	useTestStdout(t, writer)
+
+	err = writeStdout("message")
+	requireErrorIs(t, err, syscall.EPIPE)
+	if signal.Ignored(syscall.SIGPIPE) {
+		t.Fatal("got signal ignored:\ntrue\nwant:\nfalse")
+	}
+}
+
+// Checks that an existing signal ignore setting is preserved.
+func TestWriteStdoutPreservesIgnoredSignal(t *testing.T) {
+	// Restore the original signal setting after this test.
+	preserveSignal(t, syscall.SIGPIPE)
+	// Ignore the signal before writing to test that the setting is preserved.
+	signal.Ignore(syscall.SIGPIPE)
+
+	file := newTestFile(t)
+	useTestStdout(t, file)
+
+	err := writeStdout("message")
+	requireNoError(t, err)
+	if !signal.Ignored(syscall.SIGPIPE) {
+		t.Fatal("got signal ignored:\nfalse\nwant:\ntrue")
+	}
+}
 
 // Checks that stdout is closed when stderr is nil.
 func TestCloseOutputsClosesStdoutWhenStderrIsNil(t *testing.T) {
@@ -128,16 +185,16 @@ func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
 	requireNoError(t, err)
 	path := output.path
 	defer os.Remove(path)
-	defer output.file.Close()
+
+	// Close the handle before checking that the file remains on disk.
+	err = output.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	directory := filepath.Dir(path)
 	if directory != wantDirectory {
 		t.Fatalf("got output directory:\n%q\nwant:\n%q", directory, wantDirectory)
-	}
-
-	err = output.file.Close()
-	if err != nil {
-		t.Fatal(err)
 	}
 
 	_, err = os.Stat(path)
@@ -192,7 +249,7 @@ func TestOpenOutputResolvesRelativePath(t *testing.T) {
 	requireOpenFile(t, output.file)
 }
 
-// Checks that a new output file is accessible only to its owner.
+// Checks that a new output file has no group or other permissions.
 func TestOpenOutputCreatesFileWithPrivatePermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output")
 
@@ -432,7 +489,7 @@ func TestIsDevNullReturnsTrueForNullDevice(t *testing.T) {
 	}
 
 	if !isDevNull(info) {
-		t.Fatalf("got value:\nfalse\nwant:\ntrue")
+		t.Fatal("got value:\nfalse\nwant:\ntrue")
 	}
 }
 
@@ -445,7 +502,7 @@ func TestIsDevNullReturnsFalseForRegularFile(t *testing.T) {
 	}
 
 	if isDevNull(info) {
-		t.Fatalf("got value:\ntrue\nwant:\nfalse")
+		t.Fatal("got value:\ntrue\nwant:\nfalse")
 	}
 }
 
@@ -510,7 +567,7 @@ func TestCheckOutputFilesAcceptsSeparateFiles(t *testing.T) {
 	)
 	requireNoError(t, err)
 	if sharedOutputs {
-		t.Fatalf("got shared outputs:\ntrue\nwant:\nfalse")
+		t.Fatal("got shared outputs:\ntrue\nwant:\nfalse")
 	}
 }
 
@@ -527,7 +584,7 @@ func TestCheckOutputFilesDetectsSharedOutputs(t *testing.T) {
 	)
 	requireNoError(t, err)
 	if !sharedOutputs {
-		t.Fatalf("got shared outputs:\nfalse\nwant:\ntrue")
+		t.Fatal("got shared outputs:\nfalse\nwant:\ntrue")
 	}
 }
 
@@ -623,7 +680,11 @@ func TestPrepareOutputsReusesSharedOutput(t *testing.T) {
 	err := files.prepareOutputs()
 	requireNoError(t, err)
 	if files.stderr.file != files.stdout.file {
-		t.Fatal("stderr does not share stdout's file handle")
+		t.Fatalf(
+			"got stderr file handle:\n%p\nwant:\n%p",
+			files.stderr.file,
+			files.stdout.file,
+		)
 	}
 	requireClosedFile(t, sharedStderrFile)
 	requireFileContent(t, files.stdout.path, "")
@@ -631,7 +692,7 @@ func TestPrepareOutputsReusesSharedOutput(t *testing.T) {
 }
 
 // Checks that a missing executable returns an error before truncating outputs.
-func TestPrepareOutputsReturnsExecutableStatError(t *testing.T) {
+func TestPrepareOutputsReturnsErrorForMissingExecutable(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	files.executablePath = filepath.Join(t.TempDir(), "missing")
 
@@ -642,7 +703,7 @@ func TestPrepareOutputsReturnsExecutableStatError(t *testing.T) {
 }
 
 // Checks that a closed stdin returns an error before truncating outputs.
-func TestPrepareOutputsReturnsStdinStatError(t *testing.T) {
+func TestPrepareOutputsReturnsErrorForClosedStdin(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	err := files.stdin.Close()
 	if err != nil {
@@ -656,7 +717,7 @@ func TestPrepareOutputsReturnsStdinStatError(t *testing.T) {
 }
 
 // Checks that a closed stdout returns an error before truncating outputs.
-func TestPrepareOutputsReturnsStdoutStatError(t *testing.T) {
+func TestPrepareOutputsReturnsErrorForClosedStdout(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	err := files.stdout.file.Close()
 	if err != nil {
@@ -670,7 +731,7 @@ func TestPrepareOutputsReturnsStdoutStatError(t *testing.T) {
 }
 
 // Checks that a closed stderr returns an error before truncating outputs.
-func TestPrepareOutputsReturnsStderrStatError(t *testing.T) {
+func TestPrepareOutputsReturnsErrorForClosedStderr(t *testing.T) {
 	files := newPrepareOutputsFiles(t)
 	err := files.stderr.file.Close()
 	if err != nil {
@@ -1009,4 +1070,37 @@ func requireErrorMessageContains(t *testing.T, err error, want string) {
 		return
 	}
 	t.Fatalf("got error:\n%v\nwant error containing:\n%q", err, want)
+}
+
+// Routes stdout to a test file and restores it afterward.
+func useTestStdout(t *testing.T, file *os.File) {
+	t.Helper()
+
+	previousStdout := os.Stdout
+	os.Stdout = file
+	t.Cleanup(func() { os.Stdout = previousStdout })
+}
+
+// Restores a signal's original ignore setting after a test.
+func preserveSignal(t *testing.T, sig os.Signal) {
+	t.Helper()
+
+	wasIgnored := signal.Ignored(sig)
+	t.Cleanup(func() {
+		if wasIgnored {
+			signal.Ignore(sig)
+			return
+		}
+		stopIgnoringSignal(sig)
+	})
+}
+
+// Stops ignoring a signal by briefly registering a notification.
+func stopIgnoringSignal(sig os.Signal) {
+	// No goroutine reads this channel, so leave room for one signal.
+	signals := make(chan os.Signal, 1)
+
+	// Briefly register notifications to undo the ignore setting.
+	signal.Notify(signals, sig)
+	signal.Stop(signals)
 }
