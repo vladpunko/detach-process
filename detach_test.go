@@ -7,16 +7,20 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 )
+
+const USAGE_LINE = "Usage: detach [options] [--] command [arguments...]"
 
 // Checks that text is written to stdout with a trailing newline.
 func TestWriteStdoutWritesLine(t *testing.T) {
@@ -71,6 +75,107 @@ func TestWriteStdoutPreservesIgnoredSignal(t *testing.T) {
 	requireNoError(t, err)
 	if !signal.Ignored(syscall.SIGPIPE) {
 		t.Fatal("got signal ignored:\nfalse\nwant:\ntrue")
+	}
+}
+
+// Checks that a command without stream options uses the default paths.
+func TestParseArgumentsUsesDefaultPaths(t *testing.T) {
+	got, err := parseArguments([]string{"program"})
+	requireNoError(t, err)
+	requirePath(t, got.paths.stdinPath, os.DevNull)
+	requirePath(t, got.paths.stdoutPath, "")
+	requirePath(t, got.paths.stderrPath, "")
+}
+
+// Checks that each stream option sets its matching path.
+func TestParseArgumentsAcceptsStreamPaths(t *testing.T) {
+	args := []string{
+		"--stdin", "input",
+		"--stdout", "output",
+		"--stderr", "error",
+		"program",
+	}
+
+	got, err := parseArguments(args)
+	requireNoError(t, err)
+	requireParsedArguments(t, got, arguments{
+		command: []string{"program"},
+		paths: paths{
+			stdinPath:  "input",
+			stdoutPath: "output",
+			stderrPath: "error",
+		},
+	})
+}
+
+// Checks that stream options after the command do not change output paths.
+func TestParseArgumentsStopsParsingOptionsAfterCommand(t *testing.T) {
+	got, err := parseArguments([]string{"program", "--stdout", "output"})
+	requireNoError(t, err)
+	requirePath(t, got.paths.stdoutPath, "")
+}
+
+// Checks that help after the separator is treated as a command.
+func TestParseArgumentsTreatsHelpAfterSeparatorAsCommand(t *testing.T) {
+	got, err := parseArguments([]string{"--", "--help"})
+	requireNoError(t, err)
+	requireParsedArguments(t, got, arguments{
+		command: []string{"--help"},
+		paths: paths{
+			stdinPath:  os.DevNull,
+			stdoutPath: "",
+			stderrPath: "",
+		},
+	})
+}
+
+// Checks that a missing command returns usage instructions.
+func TestParseArgumentsReturnsUsageForMissingCommand(t *testing.T) {
+	_, err := parseArguments(nil)
+	requireErrorMessageContains(t, err, USAGE_LINE)
+}
+
+// Checks that a separator alone still requires a command.
+func TestParseArgumentsReturnsUsageAfterSeparator(t *testing.T) {
+	_, err := parseArguments([]string{"--"})
+	requireErrorMessageContains(t, err, USAGE_LINE)
+}
+
+// Checks that an explicitly empty input path is rejected.
+func TestParseArgumentsRejectsEmptyStdinPath(t *testing.T) {
+	_, err := parseArguments([]string{"--stdin", "", "program"})
+	requireErrorMessageContains(t, err, "--stdin must not be empty")
+}
+
+// Checks that an unrecognized option returns a parse error.
+func TestParseArgumentsRejectsUnknownOption(t *testing.T) {
+	captureTestStderr(t)
+
+	_, err := parseArguments([]string{"--unknown"})
+	requireErrorMessageContains(t, err, "flag provided but not defined: -unknown")
+}
+
+// Checks that an option without its value returns a parse error.
+func TestParseArgumentsRejectsMissingOptionValue(t *testing.T) {
+	captureTestStderr(t)
+
+	_, err := parseArguments([]string{"--stdout"})
+	requireErrorMessageContains(t, err, "flag needs an argument: -stdout")
+}
+
+// Checks that help includes the usage line and every stream option.
+func TestParseArgumentsPrintsHelp(t *testing.T) {
+	stderr := captureTestStderr(t)
+
+	_, err := parseArguments([]string{"--help"})
+	requireErrorIs(t, err, flag.ErrHelp)
+
+	help, err := os.ReadFile(stderr.Name())
+	requireNoError(t, err)
+
+	// Our usage handler must print all registered stream options.
+	for _, want := range []string{USAGE_LINE, "-stdin", "-stdout", "-stderr"} {
+		requireTextContains(t, string(help), want)
 	}
 }
 
@@ -202,6 +307,25 @@ func TestCloseOutputsReturnsErrorAndClosesStdoutWhenStderrCloseFails(t *testing.
 	err = closeOutputs(stdout, stderr)
 	requireErrorIs(t, err, os.ErrClosed)
 	requireClosedFile(t, stdout.file)
+}
+
+// Checks that both close errors are returned when both outputs are already closed.
+func TestCloseOutputsReturnsBothCloseErrors(t *testing.T) {
+	stdout := newTestOutput(t)
+	stderr := newTestOutput(t)
+	err := stdout.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stderr.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = closeOutputs(stdout, stderr)
+	requireErrorIs(t, err, os.ErrClosed)
+	requireErrorMessageContains(t, err, stdout.path)
+	requireErrorMessageContains(t, err, stderr.path)
 }
 
 // Checks that separate stdout and stderr files are both closed.
@@ -1118,6 +1242,15 @@ func requireClosedFile(t *testing.T, file *os.File) {
 	requireErrorIs(t, err, os.ErrClosed)
 }
 
+// Checks that the parsed command and stream paths match.
+func requireParsedArguments(t *testing.T, got, want arguments) {
+	t.Helper()
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got arguments:\n%#v\nwant:\n%#v", got, want)
+	}
+}
+
 // Checks that an error matches the expected cause.
 func requireErrorIs(t *testing.T, err, want error) {
 	t.Helper()
@@ -1163,6 +1296,15 @@ func requireErrorMessageContains(t *testing.T, err error, want string) {
 	t.Fatalf("got error:\n%v\nwant error containing:\n%q", err, want)
 }
 
+// Checks that text contains the expected part.
+func requireTextContains(t *testing.T, got, want string) {
+	t.Helper()
+
+	if !strings.Contains(got, want) {
+		t.Fatalf("got text:\n%q\nwant containing:\n%q", got, want)
+	}
+}
+
 // Routes stdout to a test file and restores it afterward.
 func useTestStdout(t *testing.T, file *os.File) {
 	t.Helper()
@@ -1170,6 +1312,18 @@ func useTestStdout(t *testing.T, file *os.File) {
 	previousStdout := os.Stdout
 	os.Stdout = file
 	t.Cleanup(func() { os.Stdout = previousStdout })
+}
+
+// Captures stderr in a test file and restores it afterward.
+func captureTestStderr(t *testing.T) *os.File {
+	t.Helper()
+
+	file := newTestFile(t)
+	previousStderr := os.Stderr
+	os.Stderr = file
+	t.Cleanup(func() { os.Stderr = previousStderr })
+
+	return file
 }
 
 // Restores a signal's original ignore setting after a test.
