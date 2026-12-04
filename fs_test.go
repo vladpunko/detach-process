@@ -21,9 +21,7 @@ func TestCloseOutputsClosesStdoutWhenStderrIsNil(t *testing.T) {
 	stdout := newTestOutput(t)
 
 	err := closeOutputs(stdout, nil)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	requireClosedFile(t, stdout.file)
 }
 
@@ -36,9 +34,7 @@ func TestCloseOutputsReturnsErrorForClosedStdout(t *testing.T) {
 	}
 
 	err = closeOutputs(stdout, nil)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
-	}
+	requireErrorIs(t, err, os.ErrClosed)
 }
 
 // Checks that a file shared by stdout and stderr is closed only once.
@@ -47,9 +43,7 @@ func TestCloseOutputsClosesSharedFileOnce(t *testing.T) {
 	stderr := &output{file: stdout.file, path: stdout.path}
 
 	err := closeOutputs(stdout, stderr)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	requireClosedFile(t, stdout.file)
 }
 
@@ -63,9 +57,7 @@ func TestCloseOutputsReturnsErrorAndClosesStderrWhenStdoutCloseFails(t *testing.
 	}
 
 	err = closeOutputs(stdout, stderr)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
-	}
+	requireErrorIs(t, err, os.ErrClosed)
 	requireClosedFile(t, stderr.file)
 }
 
@@ -79,9 +71,7 @@ func TestCloseOutputsReturnsErrorAndClosesStdoutWhenStderrCloseFails(t *testing.
 	}
 
 	err = closeOutputs(stdout, stderr)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
-	}
+	requireErrorIs(t, err, os.ErrClosed)
 	requireClosedFile(t, stdout.file)
 }
 
@@ -91,9 +81,7 @@ func TestCloseOutputsClosesSeparateFiles(t *testing.T) {
 	stderr := newTestOutput(t)
 
 	err := closeOutputs(stdout, stderr)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	requireClosedFile(t, stdout.file)
 	requireClosedFile(t, stderr.file)
 }
@@ -103,9 +91,7 @@ func TestValidateOpenedOutputAcceptsRegularFile(t *testing.T) {
 	file := newTestFile(t)
 
 	err := validateOpenedOutput(file)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	requireOpenFile(t, file)
 }
 
@@ -131,9 +117,7 @@ func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
 	}
 
 	err = validateOpenedOutput(file)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
-	}
+	requireErrorIs(t, err, os.ErrClosed)
 }
 
 // Checks that a temporary output file remains after it is closed.
@@ -141,9 +125,7 @@ func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
 	const wantDirectory = "/tmp"
 
 	output, err := openOutput("", "stdout.*.log")
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	path := output.path
 	defer os.Remove(path)
 	defer output.file.Close()
@@ -159,9 +141,7 @@ func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
 	}
 
 	_, err = os.Stat(path)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 }
 
 // Checks that a temporary output creation error is returned.
@@ -184,18 +164,10 @@ func TestOpenOutputOpensExistingFileWithoutTruncating(t *testing.T) {
 	}
 
 	output, err := openOutput(path, "")
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	defer output.file.Close()
 
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != wantContent {
-		t.Fatalf("got file content:\n%q\nwant:\n%q", content, wantContent)
-	}
+	requireFileContent(t, path, wantContent)
 }
 
 // Checks that a relative output path is returned as an absolute path.
@@ -211,15 +183,31 @@ func TestOpenOutputResolvesRelativePath(t *testing.T) {
 	}
 
 	output, err := openOutput(relativePath, "")
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	defer output.file.Close()
 
 	if output.path != path {
 		t.Fatalf("got output path:\n%q\nwant:\n%q", output.path, path)
 	}
 	requireOpenFile(t, output.file)
+}
+
+// Checks that a new output file is accessible only to its owner.
+func TestOpenOutputCreatesFileWithPrivatePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+
+	output, err := openOutput(path, "")
+	requireNoError(t, err)
+	defer output.file.Close()
+
+	info, err := output.file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	permissions := info.Mode().Perm() & 0077
+	if permissions != 0 {
+		t.Fatalf("got group and other permissions:\n%#o\nwant:\n0", permissions)
+	}
 }
 
 // Checks that a directory is rejected as an output file.
@@ -230,28 +218,42 @@ func TestOpenOutputRejectsDirectory(t *testing.T) {
 	requireErrorMessageContains(t, err, "unsupported output file type")
 }
 
+// Checks that a named pipe is rejected as an output file.
+func TestOpenOutputRejectsNamedPipe(t *testing.T) {
+	path := newNamedPipePath(t)
+
+	_, err := openOutput(path, "")
+	requireErrorMessageContains(t, err, "unsupported output file type")
+}
+
+// Checks that a socket is rejected as an output file.
+func TestOpenOutputRejectsSocket(t *testing.T) {
+	path := newSocketPath(t)
+
+	_, err := openOutput(path, "")
+	requireErrorMessageContains(t, err, "unsupported output file type")
+}
+
+// Checks that a character device is rejected as an output file.
+func TestOpenOutputRejectsCharacterDevice(t *testing.T) {
+	_, err := openOutput(os.DevNull, "")
+	requireErrorMessageContains(t, err, "unsupported output file type")
+}
+
 // Checks that an output file cannot be created when its parent is missing.
 func TestOpenOutputReturnsErrorForMissingParent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "output")
 
 	_, err := openOutput(path, "")
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrNotExist)
-	}
+	requireErrorIs(t, err, os.ErrNotExist)
 }
 
 // Checks that a symlink loop returns an error.
 func TestOpenOutputReturnsErrorForSymlinkLoop(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cycle")
-	err := os.Symlink(path, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := newSymlinkLoopPath(t)
 
-	_, err = openOutput(path, "")
-	if !errors.Is(err, syscall.ELOOP) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, syscall.ELOOP)
-	}
+	_, err := openOutput(path, "")
+	requireErrorIs(t, err, syscall.ELOOP)
 }
 
 // Checks that a read-only output file returns a permission error.
@@ -267,9 +269,7 @@ func TestOpenOutputReturnsPermissionErrorForReadOnlyFile(t *testing.T) {
 	}
 
 	_, err = openOutput(path, "")
-	if !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrPermission)
-	}
+	requireErrorIs(t, err, os.ErrPermission)
 }
 
 // Checks that a regular input path opens the file read-only.
@@ -281,23 +281,17 @@ func TestOpenStdinFileOpensRegularFileReadOnly(t *testing.T) {
 	}
 
 	stdinFile, err := openStdinFile(path)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	defer stdinFile.Close()
 
 	_, err = stdinFile.Write([]byte("unexpected"))
-	if !errors.Is(err, syscall.EBADF) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, syscall.EBADF)
-	}
+	requireErrorIs(t, err, syscall.EBADF)
 }
 
 // Checks that the null device can be opened as stdin.
 func TestOpenStdinFileAcceptsNullDevice(t *testing.T) {
 	stdinFile, err := openStdinFile(os.DevNull)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	defer stdinFile.Close()
 
 	requireOpenFile(t, stdinFile)
@@ -312,9 +306,7 @@ func TestOpenStdinFileAcceptsSymlinkToNullDevice(t *testing.T) {
 	}
 
 	stdinFile, err := openStdinFile(path)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	defer stdinFile.Close()
 
 	requireOpenFile(t, stdinFile)
@@ -330,26 +322,17 @@ func TestOpenStdinFileRejectsDirectory(t *testing.T) {
 
 // Checks that a named pipe is rejected as an input file.
 func TestOpenStdinFileRejectsNamedPipe(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pipe")
-	err := syscall.Mkfifo(path, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := newNamedPipePath(t)
 
-	_, err = openStdinFile(path)
+	_, err := openStdinFile(path)
 	requireErrorMessageContains(t, err, "unsupported file type")
 }
 
 // Checks that a socket is rejected as an input file.
 func TestOpenStdinFileRejectsSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "socket")
-	socket, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer socket.Close()
+	path := newSocketPath(t)
 
-	_, err = openStdinFile(path)
+	_, err := openStdinFile(path)
 	requireErrorMessageContains(t, err, "unsupported file type")
 }
 
@@ -366,9 +349,7 @@ func TestOpenStdinFileReturnsErrorForMissingPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "input")
 
 	_, err := openStdinFile(path)
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrNotExist)
-	}
+	requireErrorIs(t, err, os.ErrNotExist)
 }
 
 // Checks that an unreadable input file returns a permission error.
@@ -384,23 +365,15 @@ func TestOpenStdinFileReturnsPermissionErrorForUnreadableFile(t *testing.T) {
 	}
 
 	_, err = openStdinFile(path)
-	if !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrPermission)
-	}
+	requireErrorIs(t, err, os.ErrPermission)
 }
 
 // Checks that a symlink loop returns an error.
 func TestOpenStdinFileReturnsErrorForSymlinkLoop(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cycle")
-	err := os.Symlink(path, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := newSymlinkLoopPath(t)
 
-	_, err = openStdinFile(path)
-	if !errors.Is(err, syscall.ELOOP) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, syscall.ELOOP)
-	}
+	_, err := openStdinFile(path)
+	requireErrorIs(t, err, syscall.ELOOP)
 }
 
 // Checks that a regular input file is accepted and remains open.
@@ -408,9 +381,7 @@ func TestValidateOpenedStdinAcceptsRegularFile(t *testing.T) {
 	file := newTestFile(t)
 
 	err := validateOpenedStdin(file)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	requireOpenFile(t, file)
 }
 
@@ -423,9 +394,7 @@ func TestValidateOpenedStdinAcceptsNullDevice(t *testing.T) {
 	defer file.Close()
 
 	err = validateOpenedStdin(file)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	requireOpenFile(t, file)
 }
 
@@ -452,9 +421,7 @@ func TestValidateOpenedStdinReturnsErrorForClosedFile(t *testing.T) {
 	}
 
 	err = validateOpenedStdin(file)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
-	}
+	requireErrorIs(t, err, os.ErrClosed)
 }
 
 // Checks that the null device is recognized.
@@ -491,9 +458,7 @@ func TestTruncateAndRewindReturnsErrorForDirectory(t *testing.T) {
 	defer directory.Close()
 
 	err = truncateAndRewind(directory)
-	if !errors.Is(err, os.ErrInvalid) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrInvalid)
-	}
+	requireErrorIs(t, err, os.ErrInvalid)
 }
 
 // Checks that truncation returns an error for a closed file.
@@ -505,73 +470,32 @@ func TestTruncateAndRewindReturnsErrorForClosedFile(t *testing.T) {
 	}
 
 	err = truncateAndRewind(file)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
-	}
+	requireErrorIs(t, err, os.ErrClosed)
 }
 
 // Checks that a truncate error leaves the file contents intact.
 func TestTruncateAndRewindReturnsErrorForReadOnlyFile(t *testing.T) {
 	output := newTestOutput(t)
 	wantContent := "preserve"
-	_, err := output.file.WriteString(wantContent)
-	if err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, output.file, wantContent)
+	reopenTestOutputReadOnly(t, output)
 
-	err = output.file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	readOnlyFile, err := os.Open(output.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer readOnlyFile.Close()
-
-	err = truncateAndRewind(readOnlyFile)
+	err := truncateAndRewind(output.file)
 	if err == nil {
-		t.Fatalf("got error:\n<nil>\nwant:\ntruncate error")
+		t.Fatal("got error:\n<nil>\nwant:\ntruncate error")
 	}
-
-	data, err := os.ReadFile(output.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != wantContent {
-		t.Fatalf("got file content:\n%q\nwant:\n%q", data, wantContent)
-	}
+	requireFileContent(t, output.path, wantContent)
 }
 
 // Checks that truncation clears the file and resets its position to the beginning.
 func TestTruncateAndRewindTruncatesAndRewinds(t *testing.T) {
 	file := newTestFile(t)
-	_, err := file.WriteString("discard")
-	if err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "discard")
 
-	err = truncateAndRewind(file)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
-
-	info, err := file.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() != 0 {
-		t.Fatalf("got file size:\n%d\nwant:\n0", info.Size())
-	}
-
-	position, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if position != 0 {
-		t.Fatalf("got file position:\n%d\nwant:\n0", position)
-	}
+	err := truncateAndRewind(file)
+	requireNoError(t, err)
+	requireFileContent(t, file.Name(), "")
+	requireFileRewound(t, file)
 }
 
 // Checks that separate files are accepted and outputs are not shared.
@@ -584,9 +508,7 @@ func TestCheckOutputFilesAcceptsSeparateFiles(t *testing.T) {
 		files.stdout,
 		files.stderr,
 	)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	if sharedOutputs {
 		t.Fatalf("got shared outputs:\ntrue\nwant:\nfalse")
 	}
@@ -603,9 +525,7 @@ func TestCheckOutputFilesDetectsSharedOutputs(t *testing.T) {
 		files.stdout,
 		files.stderr,
 	)
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 	if !sharedOutputs {
 		t.Fatalf("got shared outputs:\nfalse\nwant:\ntrue")
 	}
@@ -683,6 +603,123 @@ func TestCheckOutputFilesRejectsExecutableAliasWithStderr(t *testing.T) {
 	)
 }
 
+// Checks that separate outputs are truncated and rewound.
+func TestPrepareOutputsTruncatesAndRewindsSeparateOutputs(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+
+	err := files.prepareOutputs()
+	requireNoError(t, err)
+	requireFileContent(t, files.stdout.path, "")
+	requireFileContent(t, files.stderr.path, "")
+	requireFileRewound(t, files.stdout.file)
+	requireFileRewound(t, files.stderr.file)
+}
+
+// Checks that shared outputs discard old content and use one file handle.
+func TestPrepareOutputsReusesSharedOutput(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	sharedStderrFile := shareTestOutputFile(t, &files)
+
+	err := files.prepareOutputs()
+	requireNoError(t, err)
+	if files.stderr.file != files.stdout.file {
+		t.Fatal("stderr does not share stdout's file handle")
+	}
+	requireClosedFile(t, sharedStderrFile)
+	requireFileContent(t, files.stdout.path, "")
+	requireFileRewound(t, files.stdout.file)
+}
+
+// Checks that a missing executable returns an error before truncating outputs.
+func TestPrepareOutputsReturnsExecutableStatError(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	files.executablePath = filepath.Join(t.TempDir(), "missing")
+
+	err := files.prepareOutputs()
+	requireErrorIs(t, err, os.ErrNotExist)
+	requireErrorMessageContains(t, err, "command:")
+	requireOutputsUnchanged(t, files)
+}
+
+// Checks that a closed stdin returns an error before truncating outputs.
+func TestPrepareOutputsReturnsStdinStatError(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	err := files.stdin.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = files.prepareOutputs()
+	requireErrorIs(t, err, os.ErrClosed)
+	requireErrorMessageContains(t, err, "stdin:")
+	requireOutputsUnchanged(t, files)
+}
+
+// Checks that a closed stdout returns an error before truncating outputs.
+func TestPrepareOutputsReturnsStdoutStatError(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	err := files.stdout.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = files.prepareOutputs()
+	requireErrorIs(t, err, os.ErrClosed)
+	requireErrorMessageContains(t, err, "stdout:")
+	requireOutputsUnchanged(t, files)
+}
+
+// Checks that a closed stderr returns an error before truncating outputs.
+func TestPrepareOutputsReturnsStderrStatError(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	err := files.stderr.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = files.prepareOutputs()
+	requireErrorIs(t, err, os.ErrClosed)
+	requireErrorMessageContains(t, err, "stderr:")
+	requireOutputsUnchanged(t, files)
+}
+
+// Checks that an output alias is rejected before truncating either output.
+func TestPrepareOutputsRejectsAliasBeforeTruncating(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	files.executablePath = files.stdout.path
+
+	err := files.prepareOutputs()
+	requireErrorMessageContains(t, err, "stdout and stderr must differ from executable")
+	requireOutputsUnchanged(t, files)
+}
+
+// Checks that a stdout truncate error is returned with its stream name.
+func TestPrepareOutputsReturnsStdoutTruncateError(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	reopenTestOutputReadOnly(t, files.stdout)
+
+	err := files.prepareOutputs()
+	if err == nil {
+		t.Fatal("got error:\n<nil>\nwant:\ntruncate error")
+	}
+	requireErrorMessageContains(t, err, "stdout:")
+	requireOutputsUnchanged(t, files)
+}
+
+// Checks that a stderr truncate error is returned after stdout is truncated.
+func TestPrepareOutputsReturnsStderrTruncateError(t *testing.T) {
+	files := newPrepareOutputsFiles(t)
+	reopenTestOutputReadOnly(t, files.stderr)
+
+	err := files.prepareOutputs()
+	if err == nil {
+		t.Fatal("got error:\n<nil>\nwant:\ntruncate error")
+	}
+	requireErrorMessageContains(t, err, "stderr:")
+	requireFileContent(t, files.stdout.path, "")
+	requireFileContent(t, files.stderr.path, "stderr")
+}
+
 // Creates a temporary output file for a test.
 func newTestOutput(t *testing.T) *output {
 	t.Helper()
@@ -691,6 +728,128 @@ func newTestOutput(t *testing.T) *output {
 	file := newTestFile(t)
 
 	return &output{file: file, path: file.Name()}
+}
+
+// Keeps the files together so each test can change only the relevant one.
+type prepareOutputsFiles struct {
+	executablePath string
+	stdin          *os.File
+	stdout         *output
+	stderr         *output
+}
+
+func (files prepareOutputsFiles) prepareOutputs() error {
+	return prepareOutputs(
+		files.executablePath,
+		files.stdin,
+		files.stdout,
+		files.stderr,
+	)
+}
+
+// Creates separate files for preparing command outputs.
+func newPrepareOutputsFiles(t *testing.T) prepareOutputsFiles {
+	t.Helper()
+
+	executable := newTestFile(t)
+	stdin := newTestFile(t)
+	stdout := newTestOutput(t)
+	stderr := newTestOutput(t)
+
+	writeTestFile(t, stdout.file, "stdout")
+	writeTestFile(t, stderr.file, "stderr")
+
+	return prepareOutputsFiles{
+		executablePath: executable.Name(),
+		stdin:          stdin,
+		stdout:         stdout,
+		stderr:         stderr,
+	}
+}
+
+// Checks that neither output was truncated.
+func requireOutputsUnchanged(t *testing.T, files prepareOutputsFiles) {
+	t.Helper()
+
+	requireFileContent(t, files.stdout.path, "stdout")
+	requireFileContent(t, files.stderr.path, "stderr")
+}
+
+// Makes stdout and stderr refer to the same file through separate handles.
+func shareTestOutputFile(t *testing.T, files *prepareOutputsFiles) *os.File {
+	t.Helper()
+
+	err := files.stderr.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Give stderr its own handle so closing it does not close stdout.
+	sharedStderrFile, err := os.OpenFile(files.stdout.path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sharedStderrFile.Close() })
+
+	files.stderr.file = sharedStderrFile
+	files.stderr.path = files.stdout.path
+
+	return sharedStderrFile
+}
+
+// Writes test content to a file.
+func writeTestFile(t *testing.T, file *os.File, content string) {
+	t.Helper()
+
+	_, err := file.WriteString(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Checks the content stored at a path.
+func requireFileContent(t *testing.T, path, want string) {
+	t.Helper()
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("got file content:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+// Checks that the next read or write starts at the beginning of a file.
+func requireFileRewound(t *testing.T, file *os.File) {
+	t.Helper()
+
+	position, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if position != 0 {
+		t.Fatalf("got file position:\n%d\nwant:\n0", position)
+	}
+}
+
+// Replaces an output's writable file handle with a read-only one.
+func reopenTestOutputReadOnly(t *testing.T, output *output) {
+	t.Helper()
+
+	err := output.file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readOnlyFile, err := os.Open(output.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { readOnlyFile.Close() })
+
+	// Use the read-only handle to make truncation fail.
+	output.file = readOnlyFile
 }
 
 // Creates a temporary file for a test.
@@ -704,6 +863,46 @@ func newTestFile(t *testing.T) *os.File {
 	t.Cleanup(func() { file.Close() })
 
 	return file
+}
+
+// Creates a named pipe for a file type check.
+func newNamedPipePath(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "pipe")
+	err := syscall.Mkfifo(path, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// Creates a socket for a file type check.
+func newSocketPath(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "socket")
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { socket.Close() })
+
+	return path
+}
+
+// Creates a symbolic link that points to itself.
+func newSymlinkLoopPath(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "cycle")
+	err := os.Symlink(path, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
 }
 
 // Returns file information for a new temporary file.
@@ -773,8 +972,24 @@ func requireClosedFile(t *testing.T, file *os.File) {
 	t.Helper()
 
 	_, err := file.Stat()
-	if !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("got error:\n%v\nwant:\n%v", err, os.ErrClosed)
+	requireErrorIs(t, err, os.ErrClosed)
+}
+
+// Checks that an error matches the expected cause.
+func requireErrorIs(t *testing.T, err, want error) {
+	t.Helper()
+
+	if !errors.Is(err, want) {
+		t.Fatalf("got error:\n%v\nwant:\n%v", err, want)
+	}
+}
+
+// Checks that an operation returned no error.
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
 	}
 }
 
@@ -783,9 +998,7 @@ func requireOpenFile(t *testing.T, file *os.File) {
 	t.Helper()
 
 	_, err := file.Stat()
-	if err != nil {
-		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
-	}
+	requireNoError(t, err)
 }
 
 // Checks that an error contains the expected text.
