@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -41,16 +43,9 @@ func TestWriteStdoutReturnsBrokenPipeErrorAndPreservesSignalState(t *testing.T) 
 	// Begin unignored so the write's effect on the setting is observable.
 	stopIgnoringSignal(syscall.SIGPIPE)
 
-	reader, writer, err := os.Pipe()
-	requireNoError(t, err)
-	t.Cleanup(func() { writer.Close() })
+	useBrokenPipeStdout(t)
 
-	// Close the reader so writing to stdout returns a broken pipe error.
-	err = reader.Close()
-	requireNoError(t, err)
-	useTestStdout(t, writer)
-
-	err = writeStdout("message")
+	err := writeStdout("message")
 	requireErrorIs(t, err, syscall.EPIPE)
 	if signal.Ignored(syscall.SIGPIPE) {
 		t.Fatal("got signal ignored:\ntrue\nwant:\nfalse")
@@ -85,16 +80,16 @@ func TestParseArgumentsUsesDefaultPaths(t *testing.T) {
 
 // Checks that each stream option sets its matching path.
 func TestParseArgumentsAcceptsStreamPaths(t *testing.T) {
-	args := []string{
+	arguments := []string{
 		"--stdin", "input",
 		"--stdout", "output",
 		"--stderr", "error",
 		"program",
 	}
 
-	got, err := parseArguments(args)
+	got, err := parseArguments(arguments)
 	requireNoError(t, err)
-	requireParsedArguments(t, got, arguments{
+	requireParsedArguments(t, got, runArguments{
 		command: []string{"program"},
 		paths: paths{
 			stdinPath:  "input",
@@ -115,7 +110,7 @@ func TestParseArgumentsStopsParsingOptionsAfterCommand(t *testing.T) {
 func TestParseArgumentsTreatsHelpAfterSeparatorAsCommand(t *testing.T) {
 	got, err := parseArguments([]string{"--", "--help"})
 	requireNoError(t, err)
-	requireParsedArguments(t, got, arguments{
+	requireParsedArguments(t, got, runArguments{
 		command: []string{"--help"},
 		paths: paths{
 			stdinPath:  os.DevNull,
@@ -338,7 +333,6 @@ func TestValidateOpenedOutputAcceptsRegularFile(t *testing.T) {
 func TestValidateOpenedOutputReturnsErrorForDirectory(t *testing.T) {
 	directory, err := os.Open(t.TempDir())
 	requireNoError(t, err)
-	defer directory.Close()
 
 	err = validateOpenedOutput(directory)
 	requireErrorMessageContains(t, err, "unsupported output file type")
@@ -906,6 +900,158 @@ func TestPrepareOutputsReturnsStderrTruncateError(t *testing.T) {
 	requireFileContent(t, files.stderr.path, "stderr")
 }
 
+// Checks that a missing command is returned before opening its streams.
+func TestRunReturnsErrorForMissingCommand(t *testing.T) {
+	arguments := newRunArguments(t)
+	arguments.command = []string{filepath.Join(t.TempDir(), "missing")}
+
+	err := (processExecutor{}).run(arguments)
+
+	requireErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(arguments.paths.stdoutPath)
+	requireErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(arguments.paths.stderrPath)
+	requireErrorIs(t, err, os.ErrNotExist)
+}
+
+// Checks that a missing stdin file returns an error.
+func TestRunReturnsErrorForMissingStdin(t *testing.T) {
+	arguments := newRunArguments(t)
+	arguments.paths.stdinPath = filepath.Join(t.TempDir(), "missing")
+
+	err := (processExecutor{}).run(arguments)
+
+	requireErrorIs(t, err, os.ErrNotExist)
+	requireErrorMessageContains(t, err, "stdin:")
+}
+
+// Checks that a relative stdin path fails when its working directory has been removed.
+// Linux reports an error when resolving the current directory in this case.
+func TestRunReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux reports an error for a removed current directory")
+	}
+
+	arguments := newRunArguments(t)
+	arguments.paths.stdinPath = "input"
+
+	// Save the working directory so it can be restored after the test.
+	previousWorkingDirectory, err := os.Getwd()
+	requireNoError(t, err)
+
+	// Enter a temporary directory and restore the saved directory during cleanup.
+	temporaryWorkingDirectory := t.TempDir()
+	err = os.Chdir(temporaryWorkingDirectory)
+	requireNoError(t, err)
+	t.Cleanup(func() {
+		requireNoError(t, os.Chdir(previousWorkingDirectory))
+	})
+
+	// Remove the current directory so resolving the relative stdin path fails.
+	err = os.Remove(temporaryWorkingDirectory)
+	requireNoError(t, err)
+
+	err = (processExecutor{}).run(arguments)
+
+	requireErrorMessageContains(t, err, "stdin:")
+	requireErrorMessageContains(t, err, "getwd")
+}
+
+// Checks that a non-file stdout path returns an error.
+func TestRunReturnsErrorForInvalidStdout(t *testing.T) {
+	arguments := newRunArguments(t)
+	arguments.paths.stdoutPath = t.TempDir()
+
+	err := (processExecutor{}).run(arguments)
+
+	requireErrorMessageContains(t, err, "stdout:")
+	requireErrorMessageContains(t, err, "unsupported output file type")
+}
+
+// Checks that a stderr setup error is returned.
+func TestRunReturnsErrorForInvalidStderr(t *testing.T) {
+	arguments := newRunArguments(t)
+	arguments.paths.stderrPath = t.TempDir()
+
+	err := (processExecutor{}).run(arguments)
+
+	requireErrorMessageContains(t, err, "stderr:")
+	requireErrorMessageContains(t, err, "unsupported output file type")
+}
+
+// Checks that an output alias error is returned before starting the process.
+func TestRunReturnsErrorForOutputAlias(t *testing.T) {
+	arguments := newRunArguments(t)
+	arguments.paths.stdoutPath = arguments.command[0]
+
+	err := (processExecutor{}).run(arguments)
+
+	requireErrorMessageContains(t, err, "stdout and stderr must differ from executable")
+}
+
+// Checks that a process start error is returned with its context.
+func TestRunReturnsStartError(t *testing.T) {
+	arguments := newRunArguments(t)
+
+	// Use a distinct error to identify the process start failure.
+	startErr := errors.New("process start error")
+	executor := processExecutor{
+		Start: func(string, []string, *os.ProcAttr) (*os.Process, error) {
+			return nil, startErr
+		},
+	}
+
+	err := executor.run(arguments)
+
+	requireErrorIs(t, err, startErr)
+	requireErrorMessageContains(t, err, "start:")
+}
+
+// Checks that a started process is released and its report is written.
+func TestRunReleasesProcessAndWritesReport(t *testing.T) {
+	arguments := newRunArguments(t)
+
+	// Capture the report written to stdout.
+	stdout := newTestFile(t)
+	useTestStdout(t, stdout)
+
+	process, executor := createCurrentProcessExecutor(t)
+	// Keep the PID before the process handle is released.
+	pid := process.Pid
+
+	err := executor.run(arguments)
+
+	requireNoError(t, err)
+	if process.Pid != -1 {
+		t.Fatalf("got process ID after release:\n%d\nwant:\n-1", process.Pid)
+	}
+
+	wantReport := fmt.Sprintf(
+		"pid=%d\nstdout=%q\nstderr=%q\n",
+		pid,
+		arguments.paths.stdoutPath,
+		arguments.paths.stderrPath,
+	)
+	requireFileContent(t, stdout.Name(), wantReport)
+}
+
+// Checks that a report write error is returned after the process starts.
+func TestRunReturnsReportWriteError(t *testing.T) {
+	arguments := newRunArguments(t)
+	// Restore the runner's signal setting after this test.
+	preserveSignal(t, syscall.SIGPIPE)
+	// Keep it ignored so the failed pipe write is returned to the caller.
+	signal.Ignore(syscall.SIGPIPE)
+	useBrokenPipeStdout(t)
+	// The executor returns the handle, so this check does not need it separately.
+	_, executor := createCurrentProcessExecutor(t)
+
+	err := executor.run(arguments)
+
+	requireErrorIs(t, err, syscall.EPIPE)
+	requireErrorMessageContains(t, err, "result output failed")
+}
+
 // Checks that the process start function receives the command and attributes.
 func TestStartDetachedProcessPassesCommandAndAttributes(t *testing.T) {
 	// Set up the streams, command, and expected process attributes.
@@ -914,7 +1060,7 @@ func TestStartDetachedProcessPassesCommandAndAttributes(t *testing.T) {
 	stderrFile := newTestFile(t)
 
 	executablePath := "program"
-	commandArgs := []string{executablePath, "argument"}
+	arguments := []string{executablePath, "argument"}
 	wantAttributes := &os.ProcAttr{
 		Files: []*os.File{
 			stdinFile,
@@ -925,16 +1071,18 @@ func TestStartDetachedProcessPassesCommandAndAttributes(t *testing.T) {
 	}
 
 	// Record the request without launching a child process.
-	var gotPath string
-	var gotArgs []string
+	var gotExecutablePath string
+	var gotArguments []string
 	var gotAttributes *os.ProcAttr
 	executor := processExecutor{
 		Start: func(
-			path string,
-			args []string,
+			executablePath string,
+			arguments []string,
 			attributes *os.ProcAttr,
 		) (*os.Process, error) {
-			gotPath, gotArgs, gotAttributes = path, args, attributes
+			gotExecutablePath = executablePath
+			gotArguments = arguments
+			gotAttributes = attributes
 
 			return nil, nil
 		},
@@ -945,7 +1093,7 @@ func TestStartDetachedProcessPassesCommandAndAttributes(t *testing.T) {
 
 	_, err := executor.startDetachedProcess(
 		executablePath,
-		commandArgs,
+		arguments,
 		stdinFile,
 		stdoutFile,
 		stderrFile,
@@ -953,11 +1101,11 @@ func TestStartDetachedProcessPassesCommandAndAttributes(t *testing.T) {
 	requireNoError(t, err)
 
 	// Check the request passed to the starter.
-	if gotPath != executablePath {
-		t.Fatalf("got executable path:\n%q\nwant:\n%q", gotPath, executablePath)
+	if gotExecutablePath != executablePath {
+		t.Fatalf("got executable path:\n%q\nwant:\n%q", gotExecutablePath, executablePath)
 	}
-	if !reflect.DeepEqual(gotArgs, commandArgs) {
-		t.Fatalf("got command arguments:\n%q\nwant:\n%q", gotArgs, commandArgs)
+	if !reflect.DeepEqual(gotArguments, arguments) {
+		t.Fatalf("got command arguments:\n%q\nwant:\n%q", gotArguments, arguments)
 	}
 	if !reflect.DeepEqual(gotAttributes, wantAttributes) {
 		t.Fatalf(
@@ -1078,6 +1226,40 @@ func newPrepareOutputsFiles(t *testing.T) prepareOutputsFiles {
 		stdout:         stdout,
 		stderr:         stderr,
 	}
+}
+
+// Creates valid inputs and separate output paths for a run test.
+func newRunArguments(t *testing.T) runArguments {
+	t.Helper()
+
+	executablePath := newTestExecutable(t)
+	stdinFile := newTestFile(t)
+	outputDirectory := t.TempDir()
+
+	return runArguments{
+		command: []string{executablePath},
+		paths: paths{
+			stdinPath:  stdinFile.Name(),
+			stdoutPath: filepath.Join(outputDirectory, "stdout"),
+			stderrPath: filepath.Join(outputDirectory, "stderr"),
+		},
+	}
+}
+
+// Returns the current process and an executor that uses its handle.
+func createCurrentProcessExecutor(t *testing.T) (*os.Process, processExecutor) {
+	t.Helper()
+
+	// Use this process handle so the executor does not start a child process.
+	process, err := os.FindProcess(os.Getpid())
+	requireNoError(t, err)
+	executor := processExecutor{
+		Start: func(string, []string, *os.ProcAttr) (*os.Process, error) {
+			return process, nil
+		},
+	}
+
+	return process, executor
 }
 
 // Checks that neither output was truncated.
@@ -1282,7 +1464,7 @@ func requireClosedFile(t *testing.T, file *os.File) {
 }
 
 // Checks that the parsed command and stream paths match.
-func requireParsedArguments(t *testing.T, got, want arguments) {
+func requireParsedArguments(t *testing.T, got, want runArguments) {
 	t.Helper()
 
 	if !reflect.DeepEqual(got, want) {
@@ -1351,6 +1533,20 @@ func useTestStdout(t *testing.T, file *os.File) {
 	previousStdout := os.Stdout
 	os.Stdout = file
 	t.Cleanup(func() { os.Stdout = previousStdout })
+}
+
+// Redirects stdout to a pipe writer and closes its reader.
+func useBrokenPipeStdout(t *testing.T) {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	requireNoError(t, err)
+	t.Cleanup(func() { writer.Close() })
+
+	// Close the reader so writes to stdout fail.
+	err = reader.Close()
+	requireNoError(t, err)
+	useTestStdout(t, writer)
 }
 
 // Captures stderr in a test file and restores it afterward.

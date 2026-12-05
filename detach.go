@@ -22,7 +22,7 @@ import (
 
 const version = "dev"
 
-type arguments struct {
+type runArguments struct {
 	command []string
 	paths   paths
 }
@@ -43,8 +43,8 @@ type output struct {
 // implementation without package-level state.
 type processExecutor struct {
 	Start func(
-		path string,
-		args []string,
+		executablePath string,
+		arguments []string,
 		attributes *os.ProcAttr,
 	) (*os.Process, error)
 }
@@ -92,7 +92,7 @@ func writeStdout(text string) error {
 }
 
 // Parses command-line arguments and returns the paths and command to run.
-func parseArguments(args []string) (arguments, error) {
+func parseArguments(args []string) (runArguments, error) {
 	streamPaths := paths{stdinPath: os.DevNull}
 
 	flags := flag.NewFlagSet("detach", flag.ContinueOnError)
@@ -111,7 +111,7 @@ func parseArguments(args []string) (arguments, error) {
 	// Start parsing the command-line arguments.
 	err := flags.Parse(args)
 	if err != nil {
-		return arguments{}, err
+		return runArguments{}, err
 	}
 
 	command := flags.Args()
@@ -121,18 +121,18 @@ func parseArguments(args []string) (arguments, error) {
 		flags.SetOutput(&usage)
 		flags.Usage()
 
-		return arguments{}, errors.New(strings.TrimSuffix(usage.String(), "\n"))
+		return runArguments{}, errors.New(strings.TrimSuffix(usage.String(), "\n"))
 	}
 
 	if streamPaths.stdinPath == "" {
-		return arguments{}, errors.New("--stdin must not be empty")
+		return runArguments{}, errors.New("--stdin must not be empty")
 	}
 
-	return arguments{paths: streamPaths, command: command}, nil
+	return runArguments{paths: streamPaths, command: command}, nil
 }
 
 // Starts the requested command in a new session and reports its process details.
-func (executor processExecutor) run(args arguments) (runErr error) {
+func (executor processExecutor) run(args runArguments) (runErr error) {
 	// Resolve the executable before preparing the command's streams.
 	executablePath, err := resolveExecutable(args.command[0])
 	if err != nil {
@@ -436,8 +436,8 @@ func truncateAndRewind(file *os.File) error {
 
 // Starts the command in a new session while ignoring hangup signals.
 func (executor processExecutor) startDetachedProcess(
-	path string,
-	args []string,
+	executablePath string,
+	arguments []string,
 	stdinFile, stdoutFile, stderrFile *os.File,
 ) (*os.Process, error) {
 	// Remember the original handling so an existing ignore setting is preserved.
@@ -446,8 +446,8 @@ func (executor processExecutor) startDetachedProcess(
 
 	// Start the child while hangup signals are ignored.
 	process, err := executor.Start(
-		path,
-		args,
+		executablePath,
+		arguments,
 		&os.ProcAttr{
 			Dir: "",
 			Env: nil, // inherit the parent process's environment
