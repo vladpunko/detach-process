@@ -222,6 +222,32 @@ func TestResolveExecutableRejectsCommandOnRelativeSearchPath(t *testing.T) {
 	requirePath(t, got, "")
 }
 
+// Checks that lookup succeeds before absolute path resolution fails after
+// working directory removal.
+func TestResolveExecutableReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux reports an error for a removed current directory")
+	}
+
+	executablePath := newTestExecutable(t)
+	executableDirectory := filepath.Dir(executablePath)
+
+	// Keep the executable in the parent directory so lookup can find it after
+	// the working directory is removed.
+	temporaryWorkingDirectory := filepath.Join(executableDirectory, "working")
+	err := os.Mkdir(temporaryWorkingDirectory, 0700)
+	requireNoError(t, err)
+	removeCurrentWorkingDirectory(t, temporaryWorkingDirectory)
+
+	relativeExecutablePath := filepath.Join("..", filepath.Base(executablePath))
+
+	got, err := resolveExecutable(relativeExecutablePath)
+
+	requireErrorMessageContains(t, err, "command:")
+	requireErrorMessageContains(t, err, "getwd")
+	requirePath(t, got, "")
+}
+
 // Checks that a file without execute permission returns a permission error.
 func TestResolveExecutableReturnsErrorForNonExecutableFile(t *testing.T) {
 	file := newTestFile(t)
@@ -404,6 +430,20 @@ func TestOpenOutputResolvesRelativePath(t *testing.T) {
 
 	requirePath(t, output.path, path)
 	requireOpenFile(t, output.file)
+}
+
+// Checks that relative output paths fail after working directory removal.
+func TestOpenOutputReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux reports an error for a removed current directory")
+	}
+
+	temporaryWorkingDirectory := t.TempDir()
+	removeCurrentWorkingDirectory(t, temporaryWorkingDirectory)
+
+	_, err := openOutput("output", "")
+
+	requireErrorMessageContains(t, err, "getwd")
 }
 
 // Checks that a new output file has no group or other permissions.
@@ -935,23 +975,10 @@ func TestRunReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
 	arguments := newRunArguments(t)
 	arguments.paths.stdinPath = "input"
 
-	// Save the working directory so it can be restored after the test.
-	previousWorkingDirectory, err := os.Getwd()
-	requireNoError(t, err)
-
-	// Enter a temporary directory and restore the saved directory during cleanup.
 	temporaryWorkingDirectory := t.TempDir()
-	err = os.Chdir(temporaryWorkingDirectory)
-	requireNoError(t, err)
-	t.Cleanup(func() {
-		requireNoError(t, os.Chdir(previousWorkingDirectory))
-	})
+	removeCurrentWorkingDirectory(t, temporaryWorkingDirectory)
 
-	// Remove the current directory so resolving the relative stdin path fails.
-	err = os.Remove(temporaryWorkingDirectory)
-	requireNoError(t, err)
-
-	err = (processExecutor{}).run(arguments)
+	err := (processExecutor{}).run(arguments)
 
 	requireErrorMessageContains(t, err, "stdin:")
 	requireErrorMessageContains(t, err, "getwd")
@@ -1365,6 +1392,25 @@ func relativeTestPath(t *testing.T, path string) string {
 	requireNoError(t, err)
 
 	return relativePath
+}
+
+// Removes the current directory and restores it during cleanup.
+func removeCurrentWorkingDirectory(t *testing.T, temporaryWorkingDirectory string) {
+	t.Helper()
+
+	// Save the current directory so cleanup can restore it.
+	previousWorkingDirectory, err := os.Getwd()
+	requireNoError(t, err)
+
+	// Change directories and restore the original location when the test ends.
+	err = os.Chdir(temporaryWorkingDirectory)
+	requireNoError(t, err)
+	t.Cleanup(func() {
+		requireNoError(t, os.Chdir(previousWorkingDirectory))
+	})
+
+	err = os.Remove(temporaryWorkingDirectory)
+	requireNoError(t, err)
 }
 
 // Creates a named pipe for a file type check.
