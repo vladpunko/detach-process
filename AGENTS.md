@@ -4,11 +4,11 @@
 - Prevent hangs, leaks, and unintended data loss.
 - Handle all edge cases and weak points.
 - Keep startup fast and changes minimal.
-- Use C99 for the utility and C++20 for tests.
+- Use Go for the utility and tests.
 - Verify code changes on Linux and macOS.
 - Always use subagents to review edge cases and errors.
 - Reproduce findings and add regression tests.
-- Keep 100% line, function, and branch coverage of `detach.c`.
+- Keep coverage high and test all meaningful, testable behavior in `detach.go`.
 - Never weaken tests or coverage checks.
 - Preserve documented behavior and existing code style.
 - Commit each completed atomic change after relevant checks and tests pass.
@@ -16,6 +16,6 @@
 
 ## Make commands
 
-- `make` or `make build`: release build for manual checks
-- `make tests`: run tests during development
-- `make coverage`: final check, including the build, tests, and full coverage
+- `make build`: Build a binary with its version taken from Git for manual checks. Set `GOOS` and `GOARCH` to cross-compile.
+- `make tests`: Run tests during development.
+- `make` or `make coverage`: Build the utility, run tests, and generate the full coverage report.
