@@ -113,8 +113,9 @@ func parseArguments(arguments []string) (runArguments, error) {
 	streamPaths := paths{stdinPath: os.DevNull}
 
 	flags := flag.NewFlagSet("detach", flag.ContinueOnError)
-	var parseOutput bytes.Buffer
-	flags.SetOutput(&parseOutput)
+	// Capture diagnostics so errors include usage without duplicate output.
+	var flagOutput bytes.Buffer
+	flags.SetOutput(&flagOutput)
 	flags.StringVar(&streamPaths.stdinPath, "stdin", os.DevNull, "use FILE as stdin")
 	flags.StringVar(&streamPaths.stdoutPath, "stdout", "", "use FILE as stdout")
 	flags.StringVar(&streamPaths.stderrPath, "stderr", "", "use FILE as stderr")
@@ -130,20 +131,20 @@ func parseArguments(arguments []string) (runArguments, error) {
 	err := flags.Parse(arguments)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(os.Stderr, parseOutput.String())
+			fmt.Fprint(os.Stderr, flagOutput.String())
+
+			return runArguments{}, err
 		}
 
-		return runArguments{}, err
+		return runArguments{}, errors.New(strings.TrimSuffix(flagOutput.String(), "\n"))
 	}
 
 	command := flags.Args()
 	if len(command) == 0 {
 		// Return the usage text as the missing-command error.
-		var usage bytes.Buffer
-		flags.SetOutput(&usage)
 		flags.Usage()
 
-		return runArguments{}, errors.New(strings.TrimSuffix(usage.String(), "\n"))
+		return runArguments{}, errors.New(strings.TrimSuffix(flagOutput.String(), "\n"))
 	}
 
 	if streamPaths.stdinPath == "" {
@@ -277,9 +278,11 @@ func resolveExecutable(command string) (string, error) {
 	return path, nil
 }
 
-// Returns an error when a file path ends with a separator.
+// Rejects trailing separators and dot components before cleaning changes the path.
 func ensureNoTrailingSeparator(path string) error {
-	if !strings.HasSuffix(path, string(filepath.Separator)) {
+	// Removing the final dot from a path ending in `/.` reveals its trailing separator.
+	withoutTrailingDot := strings.TrimSuffix(path, ".")
+	if !strings.HasSuffix(withoutTrailingDot, string(filepath.Separator)) {
 		return nil
 	}
 

@@ -169,12 +169,11 @@ func TestParseArgumentsPrintsHelp(t *testing.T) {
 	_, err := parseArguments([]string{"--help"})
 	requireErrorIs(t, err, flag.ErrHelp)
 
-	help, err := os.ReadFile(stderr.Name())
-	requireNoError(t, err)
+	help := readTestFile(t, stderr.Name())
 
 	// Our usage handler must print all registered stream options.
 	for _, want := range []string{USAGE_LINE, "-stdin", "-stdout", "-stderr"} {
-		requireTextContains(t, string(help), want)
+		requireTextContains(t, help, want)
 	}
 }
 
@@ -214,6 +213,7 @@ func TestRunCLIReturnsFailureForInvalidArguments(t *testing.T) {
 
 	requireCLIExitCode(t, []string{"--unknown"}, EXIT_FAILURE)
 	requireFileContentOccurrences(t, stderr.Name(), "flag provided but not defined: -unknown", 1)
+	requireFileContains(t, stderr.Name(), USAGE_LINE)
 }
 
 // Checks that a missing option value is printed once.
@@ -222,6 +222,7 @@ func TestRunCLIReturnsFailureForMissingOptionValue(t *testing.T) {
 
 	requireCLIExitCode(t, []string{"--stdout"}, EXIT_FAILURE)
 	requireFileContentOccurrences(t, stderr.Name(), "flag needs an argument: -stdout", 1)
+	requireFileContains(t, stderr.Name(), USAGE_LINE)
 }
 
 // Checks that a command lookup error returns a failure code and is printed.
@@ -254,11 +255,10 @@ func TestRunCLIStartsCommandAndPrintsReport(t *testing.T) {
 	stderr := captureTestStderr(t)
 
 	requireCLIExitCode(t, arguments, EXIT_SUCCESS)
-	reportContent, err := os.ReadFile(report.Name())
-	requireNoError(t, err)
-	requireTextContains(t, string(reportContent), "pid: ")
-	requireTextContains(t, string(reportContent), fmt.Sprintf("stdout: %q", stdoutPath))
-	requireTextContains(t, string(reportContent), fmt.Sprintf("stderr: %q", stderrPath))
+	reportContent := readTestFile(t, report.Name())
+	requireTextContains(t, reportContent, "pid: ")
+	requireTextContains(t, reportContent, fmt.Sprintf("stdout: %q", stdoutPath))
+	requireTextContains(t, reportContent, fmt.Sprintf("stderr: %q", stderrPath))
 	requireFileContent(t, stderr.Name(), "")
 }
 
@@ -496,6 +496,16 @@ func TestOpenOutputKeepsTemporaryFileAfterClose(t *testing.T) {
 	requireNoError(t, err)
 }
 
+// Checks that a temporary output file is opened in blocking mode.
+func TestOpenOutputReturnsBlockingTemporaryFile(t *testing.T) {
+	output, err := openOutput("", "stdout.*.log")
+	requireNoError(t, err)
+	defer os.Remove(output.path)
+	defer output.file.Close()
+
+	requireFileIsBlocking(t, output.file)
+}
+
 // Checks that a temporary file pattern cannot contain a path separator.
 func TestOpenOutputRejectsTemporaryPatternWithPathSeparator(t *testing.T) {
 	pattern := filepath.Join("nested", "output.*.log")
@@ -658,13 +668,14 @@ func TestOpenStdinFileReturnsBlockingFile(t *testing.T) {
 	requireFileIsBlocking(t, stdinFile)
 }
 
-// Checks that the null device can be opened as stdin.
-func TestOpenStdinFileAcceptsNullDevice(t *testing.T) {
+// Checks that the null device opens as blocking stdin.
+func TestOpenStdinFileOpensNullDeviceInBlockingMode(t *testing.T) {
 	stdinFile, err := openStdinFile(os.DevNull)
 	requireNoError(t, err)
 	defer stdinFile.Close()
 
 	requireOpenFile(t, stdinFile)
+	requireFileIsBlocking(t, stdinFile)
 }
 
 // Checks that a symlink to the null device can be opened as stdin.
@@ -1095,7 +1106,7 @@ func TestRunReturnsErrorForStdinPathWithTrailingSeparator(t *testing.T) {
 
 	err := (processExecutor{}).run(arguments)
 
-	requireTrailingSeparatorError(t, err, "stdin")
+	requireStreamPathError(t, err, "stdin")
 }
 
 // Checks that a trailing separator on stdout is rejected.
@@ -1107,7 +1118,7 @@ func TestRunReturnsErrorForStdoutPathWithTrailingSeparator(t *testing.T) {
 
 	err := (processExecutor{}).run(arguments)
 
-	requireTrailingSeparatorError(t, err, "stdout")
+	requireStreamPathError(t, err, "stdout")
 	requireFileContent(t, stdoutPath, wantContent)
 }
 
@@ -1120,8 +1131,22 @@ func TestRunReturnsErrorForStderrPathWithTrailingSeparator(t *testing.T) {
 
 	err := (processExecutor{}).run(arguments)
 
-	requireTrailingSeparatorError(t, err, "stderr")
+	requireStreamPathError(t, err, "stderr")
 	requireFileContent(t, stderrPath, wantContent)
+}
+
+// Checks that a stdout path ending in `/.` is rejected without truncation.
+func TestRunReturnsErrorForStdoutPathEndingInDot(t *testing.T) {
+	arguments := newRunArguments(t)
+	stdoutPath := arguments.paths.stdoutPath
+	wantContent := "preserve"
+	pathWithSeparator := newTrailingFilePath(t, stdoutPath, wantContent)
+	arguments.paths.stdoutPath = fmt.Sprintf("%s.", pathWithSeparator)
+
+	err := (processExecutor{}).run(arguments)
+
+	requireStreamPathError(t, err, "stdout")
+	requireFileContent(t, stdoutPath, wantContent)
 }
 
 // Checks that a relative stdin path fails when its working directory has been removed.
@@ -1476,13 +1501,21 @@ func writeTestFile(t *testing.T, file *os.File, content string) {
 	requireNoError(t, err)
 }
 
+// Reads a test file and fails if it cannot be read.
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	requireNoError(t, err)
+	return string(content)
+}
+
 // Checks the content stored at a path.
 func requireFileContent(t *testing.T, path, want string) {
 	t.Helper()
 
-	got, err := os.ReadFile(path)
-	requireNoError(t, err)
-	if string(got) != want {
+	got := readTestFile(t, path)
+	if got != want {
 		t.Fatalf("got file content:\n%q\nwant:\n%q", got, want)
 	}
 }
@@ -1491,18 +1524,16 @@ func requireFileContent(t *testing.T, path, want string) {
 func requireFileContains(t *testing.T, path, want string) {
 	t.Helper()
 
-	content, err := os.ReadFile(path)
-	requireNoError(t, err)
-	requireTextContains(t, string(content), want)
+	content := readTestFile(t, path)
+	requireTextContains(t, content, want)
 }
 
 // Checks how many times a file contains the expected text.
 func requireFileContentOccurrences(t *testing.T, path, text string, want int) {
 	t.Helper()
 
-	content, err := os.ReadFile(path)
-	requireNoError(t, err)
-	got := strings.Count(string(content), text)
+	content := readTestFile(t, path)
+	got := strings.Count(content, text)
 	if got != want {
 		t.Fatalf("got occurrence count:\n%d\nwant:\n%d", got, want)
 	}
@@ -1862,7 +1893,7 @@ func newTrailingFilePath(t *testing.T, path, content string) string {
 }
 
 // Checks that the error identifies the affected stream and cause.
-func requireTrailingSeparatorError(t *testing.T, err error, stream string) {
+func requireStreamPathError(t *testing.T, err error, stream string) {
 	t.Helper()
 
 	requireErrorIs(t, err, syscall.ENOTDIR)
