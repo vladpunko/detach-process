@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "*"
 
 # Keep workflow permissions read-only by default. The release job needs write
 # access to create the release and upload its assets.
