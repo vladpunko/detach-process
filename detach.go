@@ -157,6 +157,11 @@ func (executor processExecutor) run(arguments runArguments) (runErr error) {
 	}
 
 	// Open the selected file as standard input for the program.
+	err = ensureNoTrailingSeparator(arguments.paths.stdinPath)
+	if err != nil {
+		return fmt.Errorf("stdin: %w", err)
+	}
+
 	stdinPath, err := filepath.Abs(arguments.paths.stdinPath)
 	if err != nil {
 		return fmt.Errorf("stdin: %w", err)
@@ -231,6 +236,11 @@ func (executor processExecutor) run(arguments runArguments) (runErr error) {
 
 // Finds the command and returns its absolute path.
 func resolveExecutable(command string) (string, error) {
+	err := ensureNoTrailingSeparator(command)
+	if err != nil {
+		return "", fmt.Errorf("command: %w", err)
+	}
+
 	path, err := exec.LookPath(command)
 	if err != nil {
 		return "", fmt.Errorf("command: %w", err)
@@ -242,6 +252,15 @@ func resolveExecutable(command string) (string, error) {
 	}
 
 	return path, nil
+}
+
+// Returns an error when a file path ends with a separator.
+func ensureNoTrailingSeparator(path string) error {
+	if !strings.HasSuffix(path, string(filepath.Separator)) {
+		return nil
+	}
+
+	return &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
 }
 
 // Opens path for reading as the command's standard input.
@@ -314,6 +333,10 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 		}
 
 		return &output{file: file, path: file.Name()}, nil
+	}
+	err := ensureNoTrailingSeparator(path)
+	if err != nil {
+		return nil, err
 	}
 
 	absPath, err := filepath.Abs(path)

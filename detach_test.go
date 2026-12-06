@@ -255,6 +255,14 @@ func TestResolveExecutableReturnsAbsolutePath(t *testing.T) {
 	requirePath(t, got, path)
 }
 
+// Checks that an executable path with a trailing separator is rejected.
+func TestResolveExecutableReturnsErrorForTrailingSeparator(t *testing.T) {
+	path := newTestExecutable(t) + string(filepath.Separator)
+
+	_, err := resolveExecutable(path)
+	requireErrorIs(t, err, syscall.ENOTDIR)
+}
+
 // Checks that a relative executable path is made absolute.
 func TestResolveExecutableResolvesRelativePath(t *testing.T) {
 	path := newTestExecutable(t)
@@ -1063,6 +1071,43 @@ func TestRunReturnsErrorForMissingStdin(t *testing.T) {
 	requireErrorMessageContains(t, err, "stdin:")
 }
 
+// Checks that a trailing separator on stdin is rejected.
+func TestRunReturnsErrorForStdinPathWithTrailingSeparator(t *testing.T) {
+	arguments := newRunArguments(t)
+	stdinPath := arguments.paths.stdinPath
+	arguments.paths.stdinPath = stdinPath + string(filepath.Separator)
+
+	err := (processExecutor{}).run(arguments)
+
+	requireTrailingSeparatorError(t, err, "stdin")
+}
+
+// Checks that a trailing separator on stdout is rejected.
+func TestRunReturnsErrorForStdoutPathWithTrailingSeparator(t *testing.T) {
+	arguments := newRunArguments(t)
+	stdoutPath := arguments.paths.stdoutPath
+	wantContent := "preserve"
+	arguments.paths.stdoutPath = newTrailingFilePath(t, stdoutPath, wantContent)
+
+	err := (processExecutor{}).run(arguments)
+
+	requireTrailingSeparatorError(t, err, "stdout")
+	requireFileContent(t, stdoutPath, wantContent)
+}
+
+// Checks that a trailing separator on stderr is rejected.
+func TestRunReturnsErrorForStderrPathWithTrailingSeparator(t *testing.T) {
+	arguments := newRunArguments(t)
+	stderrPath := arguments.paths.stderrPath
+	wantContent := "preserve"
+	arguments.paths.stderrPath = newTrailingFilePath(t, stderrPath, wantContent)
+
+	err := (processExecutor{}).run(arguments)
+
+	requireTrailingSeparatorError(t, err, "stderr")
+	requireFileContent(t, stderrPath, wantContent)
+}
+
 // Checks that a relative stdin path fails when its working directory has been removed.
 // Linux reports an error when resolving the current directory in this case.
 func TestRunReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
@@ -1687,9 +1732,8 @@ func requireFileIsBlocking(t *testing.T, file *os.File) {
 	if errno != 0 {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", errno)
 	}
-	gotNonblocking := flags&uintptr(syscall.O_NONBLOCK) != 0
-	if gotNonblocking {
-		t.Fatalf("got nonblocking mode:\n%t\nwant:\nfalse", gotNonblocking)
+	if flags&uintptr(syscall.O_NONBLOCK) != 0 {
+		t.Fatal("file was opened in nonblocking mode, want blocking mode")
 	}
 }
 
@@ -1769,4 +1813,22 @@ func stopIgnoringSignal(sig os.Signal) {
 	// Briefly register notifications to undo the ignore setting.
 	signal.Notify(signals, sig)
 	signal.Stop(signals)
+}
+
+// Creates a file with content and returns its path with a trailing separator.
+func newTrailingFilePath(t *testing.T, path, content string) string {
+	t.Helper()
+
+	err := os.WriteFile(path, []byte(content), 0600)
+	requireNoError(t, err)
+
+	return path + string(filepath.Separator)
+}
+
+// Checks that the error identifies the affected stream and cause.
+func requireTrailingSeparatorError(t *testing.T, err error, stream string) {
+	t.Helper()
+
+	requireErrorIs(t, err, syscall.ENOTDIR)
+	requireErrorMessageContains(t, err, fmt.Sprintf("%s:", stream))
 }
