@@ -28,8 +28,8 @@ jobs:
           cache: false
           go-version-file: go.mod
 
-      - name: Run the test suite
-        run: make tests
+      - name: Run tests with race detection
+        run: go test -race ./...
 
       - name: Build and publish the release
         uses: goreleaser/goreleaser-action@v7
