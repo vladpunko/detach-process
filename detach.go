@@ -370,7 +370,8 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 		return nil, err
 	}
 
-	info, err := os.Stat(absPath)
+	// Use the original path so a regular file before `..` causes an error.
+	info, err := os.Stat(path)
 	if err != nil {
 		// A missing output file will be created below.
 		if !errors.Is(err, os.ErrNotExist) {
@@ -381,7 +382,7 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 	}
 
 	// Open for writing without truncating, and avoid blocking on unsupported file types.
-	file, err := os.OpenFile(absPath, os.O_CREATE|os.O_WRONLY|syscall.O_NONBLOCK, 0600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}

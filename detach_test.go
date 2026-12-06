@@ -589,6 +589,19 @@ func TestOpenOutputRejectsDirectory(t *testing.T) {
 	requireErrorMessageContains(t, err, "unsupported output file type")
 }
 
+// Checks that a regular file cannot act as a directory in an output path.
+func TestOpenOutputRejectsPathThroughRegularFile(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "file")
+	err := os.WriteFile(filePath, nil, 0600)
+	requireNoError(t, err)
+
+	// Build the path without cleaning away its regular-file component.
+	path := fmt.Sprintf("%s/../output", filePath)
+
+	_, err = openOutput(path, "")
+	requireErrorIs(t, err, syscall.ENOTDIR)
+}
+
 // Checks that a named pipe is rejected as an output file.
 func TestOpenOutputRejectsNamedPipe(t *testing.T) {
 	path := newNamedPipePath(t)
