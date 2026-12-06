@@ -552,6 +552,32 @@ func TestOpenOutputResolvesRelativePath(t *testing.T) {
 	requireOpenFile(t, output.file)
 }
 
+// Checks that an absolute output path keeps its symlink traversal in the report.
+func TestOpenOutputPreservesAbsolutePathThroughSymlink(t *testing.T) {
+	symlinkPath := newOutputDirectorySymlink(t)
+	path := fmt.Sprintf("%s/../output", symlinkPath)
+
+	output, err := openOutput(path, "")
+	requireNoError(t, err)
+	defer output.file.Close()
+
+	writeTestFile(t, output.file, "message")
+	requireFileContent(t, output.path, "message")
+}
+
+// Checks that a relative output path keeps its symlink traversal in the report.
+func TestOpenOutputPreservesRelativePathThroughSymlink(t *testing.T) {
+	symlinkPath := newOutputDirectorySymlink(t)
+	path := fmt.Sprintf("%s/../output", relativeTestPath(t, symlinkPath))
+
+	output, err := openOutput(path, "")
+	requireNoError(t, err)
+	defer output.file.Close()
+
+	writeTestFile(t, output.file, "message")
+	requireFileContent(t, output.path, "message")
+}
+
 // Checks that relative output paths fail after working directory removal.
 func TestOpenOutputReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -694,8 +720,7 @@ func TestOpenStdinFileOpensNullDeviceInBlockingMode(t *testing.T) {
 // Checks that a symlink to the null device can be opened as stdin.
 func TestOpenStdinFileAcceptsSymlinkToNullDevice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "null")
-	err := os.Symlink(os.DevNull, path)
-	requireNoError(t, err)
+	createTestSymlink(t, path, os.DevNull)
 
 	stdinFile, err := openStdinFile(path)
 	requireNoError(t, err)
@@ -1677,10 +1702,32 @@ func newSymlinkLoopPath(t *testing.T) string {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "cycle")
-	err := os.Symlink(path, path)
+	return createTestSymlink(t, path, path)
+}
+
+// Creates a symlink and returns its path.
+func createTestSymlink(t *testing.T, path, target string) string {
+	t.Helper()
+
+	err := os.Symlink(target, path)
 	requireNoError(t, err)
 
 	return path
+}
+
+// Creates a symlink whose parent traversal reaches a different directory.
+func newOutputDirectorySymlink(t *testing.T) string {
+	t.Helper()
+
+	directory := t.TempDir()
+	// The nested target makes `..` reach parent after the link is followed.
+	symlinkTarget := filepath.Join(directory, "parent", "child")
+	err := os.MkdirAll(symlinkTarget, 0700)
+	requireNoError(t, err)
+
+	// Place the link beside parent so cleaning selects the link's parent directory.
+	symlinkPath := filepath.Join(directory, "link")
+	return createTestSymlink(t, symlinkPath, symlinkTarget)
 }
 
 // Returns file information for a new temporary file.
