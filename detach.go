@@ -20,6 +20,11 @@ import (
 	"syscall"
 )
 
+const (
+	EXIT_SUCCESS = 0
+	EXIT_FAILURE = 1
+)
+
 const version = "dev"
 
 type runArguments struct {
@@ -51,33 +56,44 @@ type processExecutor struct {
 
 // The main function starts the detach command.
 func main() {
+	os.Exit(runCLI())
+}
+
+func runCLI() int {
 	// Print the version when no arguments are given.
 	if len(os.Args) == 1 {
 		err := writeStdout(version)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+
+			return EXIT_FAILURE
 		}
 
-		return
+		return EXIT_SUCCESS
 	}
 
-	args, err := parseArguments(os.Args[1:])
+	// Help counts as success. Parsing errors produce a failure status.
+	arguments, err := parseArguments(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		return
+		return EXIT_SUCCESS
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+
+		return EXIT_FAILURE
 	}
 
 	// Start the requested command.
 	executor := processExecutor{Start: os.StartProcess}
-	err = executor.run(args)
+	err = executor.run(arguments)
+	// Report launch failures to stderr and return a failure status.
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+
+		return EXIT_FAILURE
 	}
+
+	return EXIT_SUCCESS
 }
 
 // Writes to stdout without letting a broken pipe terminate the process.
@@ -92,7 +108,7 @@ func writeStdout(text string) error {
 }
 
 // Parses command-line arguments and returns the paths and command to run.
-func parseArguments(args []string) (runArguments, error) {
+func parseArguments(arguments []string) (runArguments, error) {
 	streamPaths := paths{stdinPath: os.DevNull}
 
 	flags := flag.NewFlagSet("detach", flag.ContinueOnError)
@@ -109,7 +125,7 @@ func parseArguments(args []string) (runArguments, error) {
 	}
 
 	// Start parsing the command-line arguments.
-	err := flags.Parse(args)
+	err := flags.Parse(arguments)
 	if err != nil {
 		return runArguments{}, err
 	}
@@ -132,15 +148,15 @@ func parseArguments(args []string) (runArguments, error) {
 }
 
 // Starts the requested command in a new session and reports its process details.
-func (executor processExecutor) run(args runArguments) (runErr error) {
+func (executor processExecutor) run(arguments runArguments) (runErr error) {
 	// Resolve the executable before preparing the command's streams.
-	executablePath, err := resolveExecutable(args.command[0])
+	executablePath, err := resolveExecutable(arguments.command[0])
 	if err != nil {
 		return err
 	}
 
 	// Open the selected file as standard input for the program.
-	stdinPath, err := filepath.Abs(args.paths.stdinPath)
+	stdinPath, err := filepath.Abs(arguments.paths.stdinPath)
 	if err != nil {
 		return fmt.Errorf("stdin: %w", err)
 	}
@@ -160,13 +176,13 @@ func (executor processExecutor) run(args runArguments) (runErr error) {
 	}()
 
 	// Store the program's standard output in this file.
-	stdout, err = openOutput(args.paths.stdoutPath, "stdout.*.log")
+	stdout, err = openOutput(arguments.paths.stdoutPath, "stdout.*.log")
 	if err != nil {
 		return fmt.Errorf("stdout: %w", err)
 	}
 
 	// Set up the file for the program's standard error stream.
-	stderr, err = openOutput(args.paths.stderrPath, "stderr.*.log")
+	stderr, err = openOutput(arguments.paths.stderrPath, "stderr.*.log")
 	if err != nil {
 		return fmt.Errorf("stderr: %w", err)
 	}
@@ -179,7 +195,7 @@ func (executor processExecutor) run(args runArguments) (runErr error) {
 	// Detach.
 	process, err := executor.startDetachedProcess(
 		executablePath,
-		args.command,
+		arguments.command,
 		stdinFile,
 		stdout.file,
 		stderr.file,
