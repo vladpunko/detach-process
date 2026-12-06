@@ -63,18 +63,69 @@ esac
 archive="detach_${os}_${arch}.tar.gz"
 
 # Downloads this archive from the latest release.
-url="https://github.com/vladpunko/detach-process/releases/latest/download/${archive}"
+archive_url="https://github.com/vladpunko/detach-process/releases/latest/download/${archive}"
+archive_path="${workdir}/${archive}"
+
+checksums_url="https://github.com/vladpunko/detach-process/releases/latest/download/checksums.txt"
+checksums_path="${workdir}/checksums.txt"
 
 # Step -- 1.
 echo "downloading ${archive}"
 curl --fail \
      --location \
-     --output "${workdir}/${archive}" \
+     --output "${archive_path}" \
      --show-error \
      --silent \
-  "${url}"
+  "${archive_url}"
+
+# Download the release checksums before installing the archive.
+curl --fail \
+     --location \
+     --output "${checksums_path}" \
+     --show-error \
+     --silent \
+  "${checksums_url}"
+
+# Select the checksum entry for this platform's archive.
+if ! expected_checksum="$(awk -v archive="${archive}" '
+  $2 == archive {
+    checksum = $1
+    matches++
+  }
+  END {
+    if (matches != 1) {
+      exit 1
+    }
+    print checksum
+  }' "${checksums_path}")"
+then
+  echo "Could not find a unique checksum for ${archive}." >&2
+  # Stop before installation when the release checksum is missing or ambiguous.
+  exit 1
+fi
+
+# Verify the archive before extracting or installing it.
+if command -v sha256sum >/dev/null 2>&1
+then
+  actual_checksum="$(sha256sum "${archive_path}" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1
+then
+  actual_checksum="$(shasum -a 256 "${archive_path}" | awk '{print $1}')"
+else
+  echo 'A SHA-256 checksum utility is required.' >&2
+  # Stop when the archive cannot be verified on this system.
+  exit 1
+fi
+
+if [ "${actual_checksum}" != "${expected_checksum}" ]
+then
+  echo "Checksum verification failed for ${archive}." >&2
+  # Stop before extracting an archive that does not match the release checksum.
+  exit 1
+fi
+
 # Extracts the downloaded archive into the temporary directory.
-tar -C "${workdir}" -f "${workdir}/${archive}" -x -z
+tar -C "${workdir}" -f "${archive_path}" -x -z
 
 # Keep newly created directories accessible to all users.
 umask 022

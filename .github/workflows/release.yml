@@ -28,6 +28,9 @@ jobs:
           cache: false
           go-version-file: go.mod
 
+      - name: Run the test suite
+        run: make tests
+
       - name: Build and publish the release
         uses: goreleaser/goreleaser-action@v7
         with:

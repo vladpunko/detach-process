@@ -30,8 +30,5 @@ jobs:
           cache: false
           go-version-file: go.mod
 
-      - name: Run the test suite
-        run: make tests
-
       - name: Generate the coverage report
         run: make coverage

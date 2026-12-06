@@ -9,6 +9,8 @@ The
 .B detach
 utility starts a command in a new session so it can continue running
 independently of the invoking shell.
+The child process ignores the hangup signal, like a command started with
+.BR nohup (1).
 Standard input defaults to
 .IR /dev/null .
 Standard output and standard error default to separate temporary files in
