@@ -265,8 +265,20 @@ func openStdinFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Restore blocking mode before passing stdin to the child.
+	err = setFileBlocking(file)
+	if err != nil {
+		file.Close()
+
+		return nil, err
+	}
 
 	return file, nil
+}
+
+// Clears the open-time flag so the child receives a blocking descriptor.
+func setFileBlocking(file *os.File) error {
+	return syscall.SetNonblock(int(file.Fd()), false)
 }
 
 func validateOpenedStdin(file *os.File) error {
@@ -328,6 +340,13 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 	// Recheck in case the path changed after the earlier check.
 	err = validateOpenedOutput(file)
 	if err != nil {
+		return nil, err
+	}
+	// Restore blocking mode before passing the output file to the child.
+	err = setFileBlocking(file)
+	if err != nil {
+		file.Close()
+
 		return nil, err
 	}
 

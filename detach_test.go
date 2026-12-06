@@ -494,6 +494,17 @@ func TestOpenOutputOpensExistingFileWithoutTruncating(t *testing.T) {
 	requireFileContent(t, path, wantContent)
 }
 
+// Checks that an output file is opened in blocking mode.
+func TestOpenOutputReturnsBlockingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+
+	output, err := openOutput(path, "")
+	requireNoError(t, err)
+	defer output.file.Close()
+
+	requireFileIsBlocking(t, output.file)
+}
+
 // Checks that a relative output path is returned as an absolute path.
 func TestOpenOutputResolvesRelativePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output")
@@ -608,6 +619,19 @@ func TestOpenStdinFileOpensRegularFileReadOnly(t *testing.T) {
 
 	_, err = stdinFile.Write([]byte("unexpected"))
 	requireErrorIs(t, err, syscall.EBADF)
+}
+
+// Checks that a regular input file is opened in blocking mode.
+func TestOpenStdinFileReturnsBlockingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input")
+	err := os.WriteFile(path, nil, 0600)
+	requireNoError(t, err)
+
+	stdinFile, err := openStdinFile(path)
+	requireNoError(t, err)
+	defer stdinFile.Close()
+
+	requireFileIsBlocking(t, stdinFile)
 }
 
 // Checks that the null device can be opened as stdin.
@@ -1647,6 +1671,26 @@ func requireOpenFile(t *testing.T, file *os.File) {
 
 	_, err := file.Stat()
 	requireNoError(t, err)
+}
+
+// Checks that a file is opened in blocking mode.
+func requireFileIsBlocking(t *testing.T, file *os.File) {
+	t.Helper()
+
+	// Read the file status flags from the descriptor.
+	flags, _, errno := syscall.Syscall(
+		syscall.SYS_FCNTL,
+		file.Fd(),
+		syscall.F_GETFL,
+		0,
+	)
+	if errno != 0 {
+		t.Fatalf("got error:\n%v\nwant:\n<nil>", errno)
+	}
+	gotNonblocking := flags&uintptr(syscall.O_NONBLOCK) != 0
+	if gotNonblocking {
+		t.Fatalf("got nonblocking mode:\n%t\nwant:\nfalse", gotNonblocking)
+	}
 }
 
 // Checks that an error contains the expected text.
