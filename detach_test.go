@@ -1612,7 +1612,15 @@ func newNamedPipePath(t *testing.T) string {
 func newSocketPath(t *testing.T) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "socket")
+	// Use a short directory path to stay within the socket path length limit.
+	directory, err := os.MkdirTemp("/tmp", "detach-sock-")
+	requireNoError(t, err)
+	t.Cleanup(func() {
+		err := os.RemoveAll(directory)
+		requireNoError(t, err)
+	})
+
+	path := filepath.Join(directory, "socket")
 	socket, err := net.Listen("unix", path)
 	requireNoError(t, err)
 	t.Cleanup(func() { socket.Close() })
