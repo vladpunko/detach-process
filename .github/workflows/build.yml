@@ -1,19 +1,14 @@
-# -*- coding: utf-8 -*-
-
-# Created by: Vladislav Punko <iam.vlad.punko@gmail.com>
-# Created date: 2026-10-21
-
-name: detach build
+name: Build and test
 
 on:
   push:
     branches:
-      - "master"
+      - master
     tags:
       - "*"
   pull_request:
     branches:
-      - "master"
+      - master
   workflow_dispatch:
 
 jobs:
@@ -24,16 +19,18 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - name: Step -- 1.
+      - name: Check out the repository source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Step -- 2.
-        run: make build
+      - name: Set up the build toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-      - name: Step -- 3.
-        if: runner.os == 'Linux'
+      - name: Run the test suite
         run: make tests
 
-      - name: Step -- 4.
-        if: runner.os == 'macOS'
+      - name: Generate the coverage report
         run: make coverage
