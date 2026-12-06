@@ -113,7 +113,8 @@ func parseArguments(arguments []string) (runArguments, error) {
 	streamPaths := paths{stdinPath: os.DevNull}
 
 	flags := flag.NewFlagSet("detach", flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
+	var parseOutput bytes.Buffer
+	flags.SetOutput(&parseOutput)
 	flags.StringVar(&streamPaths.stdinPath, "stdin", os.DevNull, "use FILE as stdin")
 	flags.StringVar(&streamPaths.stdoutPath, "stdout", "", "use FILE as stdout")
 	flags.StringVar(&streamPaths.stderrPath, "stderr", "", "use FILE as stderr")
@@ -128,6 +129,10 @@ func parseArguments(arguments []string) (runArguments, error) {
 	// Start parsing the command-line arguments.
 	err := flags.Parse(arguments)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stderr, parseOutput.String())
+		}
+
 		return runArguments{}, err
 	}
 
@@ -143,6 +148,24 @@ func parseArguments(arguments []string) (runArguments, error) {
 
 	if streamPaths.stdinPath == "" {
 		return runArguments{}, errors.New("--stdin must not be empty")
+	}
+
+	// Distinguish an explicitly empty path from an omitted output option.
+	stdoutProvided := false
+	stderrProvided := false
+	flags.Visit(func(parsedFlag *flag.Flag) {
+		switch parsedFlag.Name {
+		case "stdout":
+			stdoutProvided = true
+		case "stderr":
+			stderrProvided = true
+		}
+	})
+	if stdoutProvided && streamPaths.stdoutPath == "" {
+		return runArguments{}, errors.New("--stdout must not be empty")
+	}
+	if stderrProvided && streamPaths.stderrPath == "" {
+		return runArguments{}, errors.New("--stderr must not be empty")
 	}
 
 	return runArguments{paths: streamPaths, command: command}, nil

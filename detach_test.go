@@ -138,18 +138,26 @@ func TestParseArgumentsRejectsEmptyStdinPath(t *testing.T) {
 	requireErrorMessageContains(t, err, "--stdin must not be empty")
 }
 
+// Checks that an explicitly empty stdout path is rejected.
+func TestParseArgumentsRejectsEmptyStdoutPath(t *testing.T) {
+	_, err := parseArguments([]string{"--stdout", "", "program"})
+	requireErrorMessageContains(t, err, "--stdout must not be empty")
+}
+
+// Checks that an explicitly empty stderr path is rejected.
+func TestParseArgumentsRejectsEmptyStderrPath(t *testing.T) {
+	_, err := parseArguments([]string{"--stderr", "", "program"})
+	requireErrorMessageContains(t, err, "--stderr must not be empty")
+}
+
 // Checks that an unrecognized option returns a parse error.
 func TestParseArgumentsRejectsUnknownOption(t *testing.T) {
-	captureTestStderr(t)
-
 	_, err := parseArguments([]string{"--unknown"})
 	requireErrorMessageContains(t, err, "flag provided but not defined: -unknown")
 }
 
 // Checks that an option without its value returns a parse error.
 func TestParseArgumentsRejectsMissingOptionValue(t *testing.T) {
-	captureTestStderr(t)
-
 	_, err := parseArguments([]string{"--stdout"})
 	requireErrorMessageContains(t, err, "flag needs an argument: -stdout")
 }
@@ -205,7 +213,15 @@ func TestRunCLIReturnsFailureForInvalidArguments(t *testing.T) {
 	stderr := captureTestStderr(t)
 
 	requireCLIExitCode(t, []string{"--unknown"}, EXIT_FAILURE)
-	requireFileContains(t, stderr.Name(), "unknown")
+	requireFileContentOccurrences(t, stderr.Name(), "flag provided but not defined: -unknown", 1)
+}
+
+// Checks that a missing option value is printed once.
+func TestRunCLIReturnsFailureForMissingOptionValue(t *testing.T) {
+	stderr := captureTestStderr(t)
+
+	requireCLIExitCode(t, []string{"--stdout"}, EXIT_FAILURE)
+	requireFileContentOccurrences(t, stderr.Name(), "flag needs an argument: -stdout", 1)
 }
 
 // Checks that a command lookup error returns a failure code and is printed.
@@ -1478,6 +1494,18 @@ func requireFileContains(t *testing.T, path, want string) {
 	content, err := os.ReadFile(path)
 	requireNoError(t, err)
 	requireTextContains(t, string(content), want)
+}
+
+// Checks how many times a file contains the expected text.
+func requireFileContentOccurrences(t *testing.T, path, text string, want int) {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	requireNoError(t, err)
+	got := strings.Count(string(content), text)
+	if got != want {
+		t.Fatalf("got occurrence count:\n%d\nwant:\n%d", got, want)
+	}
 }
 
 // Checks that the command returns the expected exit code.
