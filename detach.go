@@ -56,12 +56,13 @@ type processExecutor struct {
 
 // The main function starts the detach command.
 func main() {
-	os.Exit(runCLI())
+	// The first argument is the executable name, not a CLI option or command.
+	os.Exit(runCLI(os.Args[1:]))
 }
 
-func runCLI() int {
+func runCLI(arguments []string) int {
 	// Print the version when no arguments are given.
-	if len(os.Args) == 1 {
+	if len(arguments) == 0 {
 		err := writeStdout(version)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -73,7 +74,7 @@ func runCLI() int {
 	}
 
 	// Help counts as success. Parsing errors produce a failure status.
-	arguments, err := parseArguments(os.Args[1:])
+	parsedArguments, err := parseArguments(arguments)
 	if errors.Is(err, flag.ErrHelp) {
 		return EXIT_SUCCESS
 	}
@@ -85,7 +86,7 @@ func runCLI() int {
 
 	// Start the requested command.
 	executor := processExecutor{Start: os.StartProcess}
-	err = executor.run(arguments)
+	err = executor.run(parsedArguments)
 	// Report launch failures to stderr and return a failure status.
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

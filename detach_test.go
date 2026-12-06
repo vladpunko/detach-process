@@ -170,6 +170,82 @@ func TestParseArgumentsPrintsHelp(t *testing.T) {
 	}
 }
 
+// Checks that the command prints its version when called without arguments.
+func TestRunCLIPrintsVersionWithoutArguments(t *testing.T) {
+	stdout := newTestFile(t)
+	useTestStdout(t, stdout)
+
+	requireCLIExitCode(t, nil, EXIT_SUCCESS)
+	requireFileContent(t, stdout.Name(), fmt.Sprintf("%s\n", version))
+}
+
+// Checks that a version output error returns a failure code.
+func TestRunCLIReturnsFailureWhenVersionCannotBeWritten(t *testing.T) {
+	// Restore the original signal setting after this test.
+	preserveSignal(t, syscall.SIGPIPE)
+	// Start unignored so a broken pipe is reported as an error.
+	stopIgnoringSignal(syscall.SIGPIPE)
+	useBrokenPipeStdout(t)
+	stderr := captureTestStderr(t)
+
+	requireCLIExitCode(t, nil, EXIT_FAILURE)
+	requireFileContains(t, stderr.Name(), "broken pipe")
+}
+
+// Checks that help returns successfully instead of being treated as an error.
+func TestRunCLIReturnsSuccessForHelp(t *testing.T) {
+	stderr := captureTestStderr(t)
+
+	requireCLIExitCode(t, []string{"--help"}, EXIT_SUCCESS)
+	requireFileContains(t, stderr.Name(), USAGE_LINE)
+}
+
+// Checks that invalid arguments return a failure code and print an error.
+func TestRunCLIReturnsFailureForInvalidArguments(t *testing.T) {
+	stderr := captureTestStderr(t)
+
+	requireCLIExitCode(t, []string{"--unknown"}, EXIT_FAILURE)
+	requireFileContains(t, stderr.Name(), "unknown")
+}
+
+// Checks that a command lookup error returns a failure code and is printed.
+func TestRunCLIReturnsFailureWhenCommandIsMissing(t *testing.T) {
+	missingCommand := filepath.Join(t.TempDir(), "missing")
+	stderr := captureTestStderr(t)
+
+	requireCLIExitCode(t, []string{"--", missingCommand}, EXIT_FAILURE)
+	requireFileContains(t, stderr.Name(), "command:")
+}
+
+// Checks that a command starts and its process details are written to stdout.
+func TestRunCLIStartsCommandAndPrintsReport(t *testing.T) {
+	// Use a real no-op command to exercise the process startup path.
+	commandPath, err := exec.LookPath("true")
+	requireNoError(t, err)
+
+	// Use explicit stream paths so the report can be checked against them.
+	outputDirectory := t.TempDir()
+	stdoutPath := filepath.Join(outputDirectory, "stdout")
+	stderrPath := filepath.Join(outputDirectory, "stderr")
+	arguments := []string{
+		"--stdout", stdoutPath,
+		"--stderr", stderrPath,
+		"--", commandPath,
+	}
+	// Capture the CLI report separately from the command's output files.
+	report := newTestFile(t)
+	useTestStdout(t, report)
+	stderr := captureTestStderr(t)
+
+	requireCLIExitCode(t, arguments, EXIT_SUCCESS)
+	reportContent, err := os.ReadFile(report.Name())
+	requireNoError(t, err)
+	requireTextContains(t, string(reportContent), "pid=")
+	requireTextContains(t, string(reportContent), fmt.Sprintf("stdout=%q", stdoutPath))
+	requireTextContains(t, string(reportContent), fmt.Sprintf("stderr=%q", stderrPath))
+	requireFileContent(t, stderr.Name(), "")
+}
+
 // Checks that an absolute executable path is returned unchanged.
 func TestResolveExecutableReturnsAbsolutePath(t *testing.T) {
 	path := newTestExecutable(t)
@@ -242,7 +318,6 @@ func TestResolveExecutableReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T
 	relativeExecutablePath := filepath.Join("..", filepath.Base(executablePath))
 
 	got, err := resolveExecutable(relativeExecutablePath)
-
 	requireErrorMessageContains(t, err, "command:")
 	requireErrorMessageContains(t, err, "getwd")
 	requirePath(t, got, "")
@@ -442,7 +517,6 @@ func TestOpenOutputReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
 	removeCurrentWorkingDirectory(t, temporaryWorkingDirectory)
 
 	_, err := openOutput("output", "")
-
 	requireErrorMessageContains(t, err, "getwd")
 }
 
@@ -979,7 +1053,6 @@ func TestRunReturnsErrorWhenWorkingDirectoryIsRemoved(t *testing.T) {
 	removeCurrentWorkingDirectory(t, temporaryWorkingDirectory)
 
 	err := (processExecutor{}).run(arguments)
-
 	requireErrorMessageContains(t, err, "stdin:")
 	requireErrorMessageContains(t, err, "getwd")
 }
@@ -990,7 +1063,6 @@ func TestRunReturnsErrorForInvalidStdout(t *testing.T) {
 	arguments.paths.stdoutPath = t.TempDir()
 
 	err := (processExecutor{}).run(arguments)
-
 	requireErrorMessageContains(t, err, "stdout:")
 	requireErrorMessageContains(t, err, "unsupported output file type")
 }
@@ -1001,7 +1073,6 @@ func TestRunReturnsErrorForInvalidStderr(t *testing.T) {
 	arguments.paths.stderrPath = t.TempDir()
 
 	err := (processExecutor{}).run(arguments)
-
 	requireErrorMessageContains(t, err, "stderr:")
 	requireErrorMessageContains(t, err, "unsupported output file type")
 }
@@ -1012,7 +1083,6 @@ func TestRunReturnsErrorForOutputAlias(t *testing.T) {
 	arguments.paths.stdoutPath = arguments.command[0]
 
 	err := (processExecutor{}).run(arguments)
-
 	requireErrorMessageContains(t, err, "stdout and stderr must differ from executable")
 }
 
@@ -1029,7 +1099,6 @@ func TestRunReturnsStartError(t *testing.T) {
 	}
 
 	err := executor.run(arguments)
-
 	requireErrorIs(t, err, startErr)
 	requireErrorMessageContains(t, err, "start:")
 }
@@ -1074,7 +1143,6 @@ func TestRunReturnsReportWriteError(t *testing.T) {
 	_, executor := createCurrentProcessExecutor(t)
 
 	err := executor.run(arguments)
-
 	requireErrorIs(t, err, syscall.EPIPE)
 	requireErrorMessageContains(t, err, "result output failed")
 }
@@ -1331,6 +1399,25 @@ func requireFileContent(t *testing.T, path, want string) {
 	requireNoError(t, err)
 	if string(got) != want {
 		t.Fatalf("got file content:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+// Checks that a file contains the expected text.
+func requireFileContains(t *testing.T, path, want string) {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	requireNoError(t, err)
+	requireTextContains(t, string(content), want)
+}
+
+// Checks that the command returns the expected exit code.
+func requireCLIExitCode(t *testing.T, arguments []string, want int) {
+	t.Helper()
+
+	got := runCLI(arguments)
+	if got != want {
+		t.Fatalf("got exit code:\n%d\nwant:\n%d", got, want)
 	}
 }
 
