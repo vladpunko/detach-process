@@ -17,12 +17,13 @@ jobs:
 
     steps:
       - name: Check out the repository source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up the build toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Check source code formatting
         run: test -z "$(gofmt -l .)"
@@ -31,7 +32,7 @@ jobs:
         run: go vet ./...
 
       - name: Set up the git hooks environment
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.x"
 
