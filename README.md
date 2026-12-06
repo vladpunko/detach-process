@@ -26,7 +26,7 @@ This makes launching commands quicker and more convenient.
 
 ## Installation
 
-Make sure [Go](https://go.dev/) and [Make](https://www.gnu.org/software/make/) are installed. Then run the installation script:
+The installation script downloads the latest release for your platform. Run it with:
 
 ```sh
 # Step -- 1.

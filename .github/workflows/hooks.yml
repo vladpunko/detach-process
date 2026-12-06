@@ -22,8 +22,8 @@ jobs:
       - name: Set up the build toolchain
         uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
           cache: false
+          go-version-file: go.mod
 
       - name: Check source code formatting
         run: test -z "$(gofmt -l .)"

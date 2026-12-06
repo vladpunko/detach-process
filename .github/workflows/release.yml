@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Keep workflow permissions read-only by default. The release job needs write
+# access to create the release and upload its assets.
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out the repository source
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up the build toolchain
+        uses: actions/setup-go@v6
+        with:
+          cache: false
+          go-version-file: go.mod
+
+      - name: Build and publish the release
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          # Automatically created for each workflow run.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

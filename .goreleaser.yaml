@@ -1,0 +1,30 @@
+version: 2
+
+project_name: detach
+
+builds:
+  - main: .
+    binary: detach
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      # Embed the release tag in the binary's version output.
+      - -X main.version={{.Tag}}
+
+archives:
+  - formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ tolower .Os }}_{{ tolower .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+      - detach.1
+
+checksum:
+  name_template: checksums.txt
