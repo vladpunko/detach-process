@@ -400,7 +400,50 @@ func openOutput(path string, tempNamePattern string) (*output, error) {
 		return nil, err
 	}
 
-	return &output{file: file, path: absPath}, nil
+	outputPath, err := resolveOutputPath(path, absPath, file)
+	if err != nil {
+		file.Close()
+
+		return nil, err
+	}
+
+	return &output{file: file, path: outputPath}, nil
+}
+
+// Preserves the opened file's path when cleaning would change its target.
+func resolveOutputPath(path, absPath string, file *os.File) (string, error) {
+	// Paths unchanged by cleaning already have a valid normalized report path.
+	if filepath.Clean(path) == path {
+		return absPath, nil
+	}
+
+	// Check whether the normalized path still names the file that was opened.
+	openedInfo, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+
+	reportedInfo, err := os.Stat(absPath)
+	if err == nil && os.SameFile(openedInfo, reportedInfo) {
+		// Cleaning changed the path's spelling without changing its target.
+		return absPath, nil
+	}
+
+	// Let the file system resolve symlinks before `..` traversal.
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+
+	// Prefix the working directory to preserve the `..` component.
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+
+	separator := string(filepath.Separator)
+	workingDirectory = strings.TrimSuffix(workingDirectory, separator)
+
+	return workingDirectory + separator + path, nil
 }
 
 func validateOpenedOutput(file *os.File) error {
