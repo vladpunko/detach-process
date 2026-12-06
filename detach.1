@@ -1,94 +1,90 @@
-.TH DETACH 1 "2021-07-04" "detach-process" "User Commands"
+.TH DETACH 1 "2026-12-06" "detach-process" "User Commands"
 .SH NAME
-detach \- spawn a new process and detach it from the current session
+detach \- start a command in a separate session
 .SH SYNOPSIS
 .B detach
-.RI [OPTIONS] " -- " program " [ARGS...]"
+.RI [ OPTIONS ] " [--] command " [ arguments... ]
 .SH DESCRIPTION
 The
 .B detach
-utility launches a program in a separate session so it continues running
-independently of the interactive shell.
-It forks, starts a new session, and forks again so the launched program is
-not a session leader.
-Standard input is redirected to
-.IR /dev/null ,
-and standard output and standard error are redirected to temporary files in
+utility starts a command in a new session so it can continue running
+independently of the invoking shell.
+Standard input defaults to
+.IR /dev/null .
+Standard output and standard error default to separate temporary files in
 .IR /tmp .
-The
+The parent prints the process ID and the selected output paths to standard
+output, then exits without waiting for the command to finish.
+.PP
+When called without arguments,
+.B detach
+prints its version and exits successfully.
+.PP
+Options are read before the command. The
 .RB \-\-
-argument separates detach options from the command to run and is required
-when options are used.
-The parent process displays the program PID and the paths used for standard
-output and standard error, then terminates.
+separator is optional, but use it when the command name begins with a dash.
 .PP
-A regular input file must differ from the files selected for standard output
-and standard error. The PID file must differ from all three streams.
-These checks include hard links and symbolic links and run before existing
-file contents are changed. Devices such as
-.I /dev/null
-may be shared by the input and output streams.
+Standard input must be a regular file or
+.IR /dev/null .
+Standard output and standard error must be regular files. They may refer to
+the same file. Neither output may refer to the input file or the executable.
+These checks detect hard links and symbolic links before existing output
+contents are truncated.
 .PP
-Executable scripts should include an interpreter line such as
+Commands are executed directly without a shell. Scripts should include an
+interpreter line such as
 .B #!/bin/sh
 or be launched explicitly with their interpreter.
-Automatic shell execution without an interpreter line depends on the host
-system and is unavailable with musl.
 .SH OPTIONS
 .TP
 .B \-\-help
-Show this help message and exit.
+Show usage and the available options, then exit successfully.
 .TP
-.B \-\-pid FILE
-Write the launched program's process ID to
+.BI \-\-stdin " FILE"
+Read standard input from
 .IR FILE .
-.TP
-.B \-\-stdin FILE
-Read the standard input from
-.IR FILE
-instead of
+The default is
 .IR /dev/null .
 .TP
-.B \-\-stdout FILE
-Write the standard output to
-.IR FILE
-instead of a temporary file.
+.BI \-\-stdout " FILE"
+Write standard output to
+.IR FILE .
+The default is a temporary file in
+.IR /tmp .
 .TP
-.B \-\-stderr FILE
-Write the standard error to
-.IR FILE
-instead of a temporary file.
+.BI \-\-stderr " FILE"
+Write standard error to
+.IR FILE .
+The default is a temporary file in
+.IR /tmp .
 .TP
 .B \-\-
-End of options. Required when options are used.
+End option parsing. Use this when the command name begins with a dash.
 .SH OUTPUT
-On success, the parent process outputs:
+After the command starts, the parent writes the process ID and output paths
+to standard output, one field per line:
 .TP
-.B PID:
-The process ID of the launched program.
+.B pid=
+The process ID of the started command.
 .TP
-.B stdout:
-The file used to capture the child's standard output.
+.B stdout=
+The absolute path used for standard output.
 .TP
-.B stderr:
-The file used to capture the child's standard error output.
-.TP
-.B pid:
-When
-.B \-\-pid
-is provided, the PID is also written to the specified file.
+.B stderr=
+The absolute path used for standard error.
+If an output option is omitted, its path names the temporary file created
+for that stream.
 .SH EXIT STATUS
 .TP
 .B 0
-No startup error was reported.
+The version was printed, help was requested, or the command was started and
+the launch report was written.
 .TP
-.B > 0
-An error was encountered.
+.B 1
+Argument parsing, launch preparation, process startup or release, or CLI
+output failed.
 .PP
-The exit status describes startup, not the program's eventual exit status.
-An abrupt termination during preparation is reported as a startup error.
-Once exec has been attempted, an unreported abrupt termination may still
-result in status 0.
+The exit status does not report the command's eventual exit status.
 .SH EXAMPLES
 Start a ping command detached from the current session:
 .PP
@@ -96,31 +92,24 @@ Start a ping command detached from the current session:
 detach -- ping -c 10 google.com
 .RE
 .PP
-Write the PID and the standard output and error to specific files:
+Write standard output and standard error to specific files:
 .PP
 .RS
-detach --pid /tmp/ping.pid --stdout /tmp/ping.out --stderr /tmp/ping.err --
-ping -c 10 google.com
+detach --stdout /tmp/ping.out --stderr /tmp/ping.err -- ping -c 10 google.com
 .RE
 .SH FILES
 .TP
-.I /tmp/stdout.XXXXXX
-A temporary file for standard output generated by
-.BR mkstemp (3)
-when
+.I /tmp/stdout.*.log
+A temporary file for standard output when
 .B \-\-stdout
 is not provided.
 .TP
-.I /tmp/stderr.XXXXXX
-A temporary file for standard error generated by
-.BR mkstemp (3)
-when
+.I /tmp/stderr.*.log
+A temporary file for standard error when
 .B \-\-stderr
 is not provided.
 .SH SEE ALSO
-.BR mkstemp (3),
 .BR setsid (2),
-.BR fork (2),
-.BR execvp (3)
+.BR execve (2)
 .SH AUTHOR
 Vladislav Punko <iam.vlad.punko@gmail.com>
