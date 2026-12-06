@@ -25,7 +25,7 @@ const (
 	EXIT_FAILURE = 1
 )
 
-const version = "dev"
+var version = "dev"
 
 type runArguments struct {
 	command []string

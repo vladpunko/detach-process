@@ -1,51 +1,30 @@
 .PHONY: build tests coverage
 
-# Keep the default build independent of test dependencies.
-BUILD_DIR := build/release
-BUILD_TYPE := Release
-BUILD_TESTING := OFF
-CMAKE_OPTIONS :=
+# Run the full build, test, and coverage workflow by default.
+.DEFAULT_GOAL := coverage
 
-# Targets that run tests share a debug build.
-ifneq ($(filter tests coverage all,$(MAKECMDGOALS)),)
-    BUILD_DIR := build/testing
-    BUILD_TESTING := ON
-    BUILD_TYPE := Debug
-    CMAKE_OPTIONS := -DENABLE_COVERAGE=OFF
-endif
+VERSION := $(shell git describe --tags --always --dirty)
 
-# Use a separate build directory for coverage.
-ifneq ($(filter coverage all,$(MAKECMDGOALS)),)
-    BUILD_DIR := build/coverage
-    CMAKE_OPTIONS := \
-        -DENABLE_COVERAGE=ON \
-        -DCMAKE_C_COMPILER=clang
-endif
+# Use the host platform by default. Override these values to cross-compile.
+GOOS ?= $(shell go env GOOS)
+GOARCH ?= $(shell go env GOARCH)
 
-default: build
+BUILD_DIR := build
+# Keep binaries for different target platforms separate.
+BINARY := $(BUILD_DIR)/detach-$(GOOS)-$(GOARCH)
 
-all: coverage
-
-# Start each workflow with a clean build directory.
+# Builds a release binary for manual checks.
 build:
-	@rm -rf "$(BUILD_DIR)"
+	@rm -f -r $(BUILD_DIR)
+	@mkdir -p $(BUILD_DIR)
+	@GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags "-X main.version=$(VERSION)" -o $(BINARY) .
 
-	@cmake -S . -B "$(BUILD_DIR)" $(CMAKE_OPTIONS) \
-		-DBUILD_TESTING=$(BUILD_TESTING) \
-		-DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
+# Runs tests during development.
+tests:
+	go test ./...
 
-	@cmake --build "$(BUILD_DIR)" --parallel 2
-
-# Run tests and collect profiles from this build.
-tests: build
-	@mkdir -p "$(BUILD_DIR)/profiles"
-
-	@cd "$(BUILD_DIR)" && \
-		LLVM_PROFILE_FILE="$(CURDIR)/$(BUILD_DIR)/profiles/%m-%p.profraw" \
-		ctest --output-on-failure --parallel 2
-
-# Generate the report from those profiles without running tests again.
-coverage: tests
-	@cmake --build "$(BUILD_DIR)" \
-		--target coverage_report \
-		--parallel 2
+# Builds the utility, runs tests, and generates a coverage report.
+coverage: build
+	go test -coverprofile=$(BUILD_DIR)/coverage.out ./...
+	go tool cover -func=$(BUILD_DIR)/coverage.out
+	go tool cover -html=$(BUILD_DIR)/coverage.out -o $(BUILD_DIR)/coverage.html
