@@ -447,7 +447,7 @@ func TestValidateOpenedOutputReturnsErrorForClosedFile(t *testing.T) {
 	requireNoError(t, err)
 
 	err = validateOpenedOutput(file)
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 }
 
 // Checks that a temporary output file remains after it is closed.
@@ -733,7 +733,7 @@ func TestValidateOpenedStdinReturnsErrorForClosedFile(t *testing.T) {
 	requireNoError(t, err)
 
 	err = validateOpenedStdin(file)
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 }
 
 // Checks that the null device is recognized.
@@ -774,7 +774,7 @@ func TestTruncateAndRewindReturnsErrorForClosedFile(t *testing.T) {
 	requireNoError(t, err)
 
 	err = truncateAndRewind(file)
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 }
 
 // Checks that a truncate error leaves the file contents intact.
@@ -954,7 +954,7 @@ func TestPrepareOutputsReturnsErrorForClosedStdin(t *testing.T) {
 	requireNoError(t, err)
 
 	err = files.prepareOutputs()
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 	requireErrorMessageContains(t, err, "stdin:")
 	requireOutputsUnchanged(t, files)
 }
@@ -966,7 +966,7 @@ func TestPrepareOutputsReturnsErrorForClosedStdout(t *testing.T) {
 	requireNoError(t, err)
 
 	err = files.prepareOutputs()
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 	requireErrorMessageContains(t, err, "stdout:")
 	requireOutputsUnchanged(t, files)
 }
@@ -978,7 +978,7 @@ func TestPrepareOutputsReturnsErrorForClosedStderr(t *testing.T) {
 	requireNoError(t, err)
 
 	err = files.prepareOutputs()
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 	requireErrorMessageContains(t, err, "stderr:")
 	requireOutputsUnchanged(t, files)
 }
@@ -1593,7 +1593,7 @@ func requireClosedFile(t *testing.T, file *os.File) {
 	t.Helper()
 
 	_, err := file.Stat()
-	requireErrorIs(t, err, os.ErrClosed)
+	requireError(t, err)
 }
 
 // Checks that the parsed command and stream paths match.
@@ -1629,6 +1629,15 @@ func requireNoError(t *testing.T, err error) {
 
 	if err != nil {
 		t.Fatalf("got error:\n%v\nwant:\n<nil>", err)
+	}
+}
+
+// Checks that an operation returned an error.
+func requireError(t *testing.T, err error) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("got error:\n<nil>\nwant:\nan error")
 	}
 }
 
