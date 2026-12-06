@@ -211,7 +211,7 @@ func (executor processExecutor) run(arguments runArguments) (runErr error) {
 	detachErr := process.Release()
 
 	report := fmt.Sprintf(
-		"pid=%d\nstdout=%q\nstderr=%q",
+		"pid: %d\nstdout: %q\nstderr: %q",
 		pid,
 		stdout.path,
 		stderr.path,

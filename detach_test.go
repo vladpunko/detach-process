@@ -240,9 +240,9 @@ func TestRunCLIStartsCommandAndPrintsReport(t *testing.T) {
 	requireCLIExitCode(t, arguments, EXIT_SUCCESS)
 	reportContent, err := os.ReadFile(report.Name())
 	requireNoError(t, err)
-	requireTextContains(t, string(reportContent), "pid=")
-	requireTextContains(t, string(reportContent), fmt.Sprintf("stdout=%q", stdoutPath))
-	requireTextContains(t, string(reportContent), fmt.Sprintf("stderr=%q", stderrPath))
+	requireTextContains(t, string(reportContent), "pid: ")
+	requireTextContains(t, string(reportContent), fmt.Sprintf("stdout: %q", stdoutPath))
+	requireTextContains(t, string(reportContent), fmt.Sprintf("stderr: %q", stderrPath))
 	requireFileContent(t, stderr.Name(), "")
 }
 
@@ -1123,7 +1123,7 @@ func TestRunReleasesProcessAndWritesReport(t *testing.T) {
 	}
 
 	wantReport := fmt.Sprintf(
-		"pid=%d\nstdout=%q\nstderr=%q\n",
+		"pid: %d\nstdout: %q\nstderr: %q\n",
 		pid,
 		arguments.paths.stdoutPath,
 		arguments.paths.stderrPath,

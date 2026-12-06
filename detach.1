@@ -64,13 +64,13 @@ End option parsing. Use this when the command name begins with a dash.
 After the command starts, the parent writes the process ID and output paths
 to standard output, one field per line:
 .TP
-.B pid=
+.B pid:
 The process ID of the started command.
 .TP
-.B stdout=
+.B stdout:
 The absolute path used for standard output.
 .TP
-.B stderr=
+.B stderr:
 The absolute path used for standard error.
 If an output option is omitted, its path names the temporary file created
 for that stream.
