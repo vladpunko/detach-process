@@ -20,10 +20,10 @@ build:
 
 # Runs tests during development.
 tests:
-	go test ./...
+	@go test ./...
 
 # Builds the utility, runs tests, and generates a coverage report.
 coverage: build
-	go test -race -coverprofile=$(BUILD_DIR)/coverage.out ./...
-	go tool cover -func=$(BUILD_DIR)/coverage.out
-	go tool cover -html=$(BUILD_DIR)/coverage.out -o $(BUILD_DIR)/coverage.html
+	@go test -race -coverprofile=$(BUILD_DIR)/coverage.out ./...
+	@go tool cover -func=$(BUILD_DIR)/coverage.out
+	@go tool cover -html=$(BUILD_DIR)/coverage.out -o $(BUILD_DIR)/coverage.html
